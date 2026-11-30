@@ -5,6 +5,13 @@ desc: 发送「惠惠大陆大冒险」抓一只惠惠。四档评级逐级解�
 version: 1.2.0
 author: AkihaZhang
 repo: https://github.com/AkihaZhang/astrbot_plugin_megumi_adventure
+category: entertainment
+social_link: https://github.com/AkihaZhang
+tags:
+  - 抽卡
+  - 群小游戏
+  - 惠惠
+  - gacha
 astrbot_version: ">=4.16,<5"
 support_platforms:
   - aiocqhttp
