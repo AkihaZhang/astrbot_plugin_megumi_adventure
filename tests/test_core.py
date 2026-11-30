@@ -229,7 +229,7 @@ class ServiceTest(unittest.TestCase):
     def test_dispatch_and_harvest(self):
         self.cfg.update(dispatch_hours=4, dispatch_max=1)
         a, b = self.draw().data["id"], self.draw().data["id"]
-        self.assertIn("出发冒险", self.svc.dispatch("g1", "u1", a).data["text"])
+        self.assertIn("出发前往", self.svc.dispatch("g1", "u1", a).data["text"])
         self.assertIn("最多同时派遣", self.svc.dispatch("g1", "u1", b).data["text"])
         self.assertIn("冒险中", self.svc.reroll("g1", "u1", a).data["text"])
         self.assertIn("还没有惠惠归来", self.svc.harvest("g1", "u1").data["text"])
@@ -300,6 +300,91 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("惠惠帮助", render.to_text(Reply("draw", d)))
         self.assertEqual(self.draw().data["tip"], "")
 
+    def test_regions_data(self):
+        self.assertEqual(len(T.regions), 14)
+        self.assertEqual(len({r.key for r in T.regions}), 14)
+        self.assertTrue(T.unlocked_regions(0))
+        for r in T.regions:
+            self.assertTrue(0 < r.x < 786 and 0 < r.y < 743, r.name)
+            self.assertIn(r.focus, ("力量", "智力", "体力", "速度", "魅力"))
+            self.assertTrue(r.success and r.fail, r.name)
+        for v in T.variants + T.all_festival_variants() + T.hidden:
+            self.assertIsNotNone(T.region(v.region), f"{v.name} 的故乡 {v.region} 不存在")
+        self.assertEqual(T.region("惠惠大陆魔法区").key, "magic")
+        self.assertEqual(T.region("龙巢").key, "dragon")
+        self.assertTrue(all(v.region == "极点" for v in T.hidden))
+
+    def _force_dispatch_success(self):
+        self.svc.dispatch_rate = lambda r, region=None: 1.0
+
+    def test_region_dispatch_and_unlock(self):
+        self.cfg.update(daily_limit=0, dispatch_max=5, dispatch_hours=1)
+        a = self.draw().data["id"]
+        self.assertIn("没有「火星」", self.svc.dispatch("g1", "u1", a, "火星").data["text"])
+        self.assertIn("还没解锁", self.svc.dispatch("g1", "u1", a, "魔法区").data["text"])
+        self.assertIn("【核心区】", self.svc.dispatch("g1", "u1", a, "惠惠大陆核心区").data["text"])
+        self.assertIn("核心区 · 冒险中", render.to_text(self.svc.collection("g1", "u1", "x")))
+        self.db.update_player("g1", "u1", dispatch_success=2)
+        self._force_dispatch_success()
+        self.clock.advance(3601)
+        h = self.svc.harvest("g1", "u1")
+        self.assertEqual(h.data["events"][0]["region"], "核心区")
+        self.assertEqual(self.player()["dispatch_success"], 3)
+        self.assertEqual(set(h.data["unlocked"]), {"魔法区", "现代区"})
+        self.assertIn("新区域解锁", render.to_text(h))
+        self.assertIn("【魔法区】", self.svc.dispatch("g1", "u1", a, "魔法区").data["text"])
+
+    def test_default_region_is_home_when_unlocked(self):
+        self.cfg.update(daily_limit=0, dispatch_max=5)
+        self.db.add_crystals("g1", "u1", 100)
+        self.svc.wish("g1", "u1", "魔女")
+        a = self.draw().data["id"]  # 魔女，故乡魔法区（未解锁）
+        self.assertIn("【北部门户区】", self.svc.dispatch("g1", "u1", a).data["text"])
+        b = self.draw().data["id"]
+        self.db.update_megumi(a, status="idle", dispatch_end=0)
+        self.db.update_player("g1", "u1", dispatch_success=3)
+        r = self.svc.dispatch("g1", "u1", a).data["text"]
+        self.assertIn("【魔法区】", r)
+        self.assertIn("回到故乡", r)
+
+    def test_pole_finds_hidden(self):
+        self.cfg.update(daily_limit=0, pole_hidden_rate=100, dispatch_hours=1)
+        a = self.draw().data["id"]
+        self.db.update_player("g1", "u1", dispatch_success=30)
+        self._force_dispatch_success()
+        self.assertIn("【极点】", self.svc.dispatch("g1", "u1", a, "极点").data["text"])
+        self.clock.advance(3601)
+        h = self.svc.harvest("g1", "u1")
+        self.assertEqual(len(h.data["finds"]), 1)
+        found = self.db.get_megumi("g1", h.data["finds"][0]["id"])["result"]
+        self.assertTrue(found.hidden)
+        self.assertEqual(found.rarity, "SSS")
+        names = [x["name"] for x in h.data["achievements"]]
+        self.assertIn("传说遭遇", names)
+        self.assertIn("踏遍大陆", names)
+
+    def test_legacy_dispatch_without_region(self):
+        a = self.draw().data["id"]
+        self.db.update_megumi(a, status="dispatch", dispatch_end=1, dispatch_region="")
+        h = self.svc.harvest("g1", "u1")
+        self.assertEqual(h.data["events"][0]["region"], "北部门户区")
+
+    def test_map_and_dex_groups(self):
+        self.draw()
+        m = self.svc.world_map("g1", "u1", "x")
+        self.assertEqual((m.data["open_count"], m.data["total"]), (2, 14))
+        self.assertEqual(m.data["next"]["need"], 3)
+        self.assertIn("惠惠大陆地图", render.to_text(m))
+        tmpl, data = cards.build(m)
+        self.assertTrue(data["map_uri"].startswith("data:image/png;base64,"))
+        json.dumps(data)
+        dex = self.svc.dex("g1", "u1", "x")
+        grouped = sum(len(g["items"]) for g in dex.data["groups"])
+        self.assertEqual(grouped, len(T.variants))
+        d = self.draw().data
+        self.assertTrue(d["region"])
+        self.assertIn(f"在【{d['region']}】", render.to_text(Reply("draw", d)))
+
     def test_achievements_and_title(self):
         d = self.draw().data
         self.assertIn("初入大陆", [a["name"] for a in d["achievements"]])
@@ -349,7 +434,7 @@ class ServiceTest(unittest.TestCase):
             self.svc.collection("g1", "u1", "x"), self.svc.dex("g1", "u1", "x"),
             self.svc.ranking("g1"), self.svc.detail("g1", i), self.svc.bag("g1", "u1", "x"),
             self.svc.achievements("g1", "u1", "x"), self.svc.reroll("g1", "u1", i),
-            self.svc.duel("g1", "u1", "x", "u2"), Reply("help"),
+            self.svc.duel("g1", "u1", "x", "u2"), Reply("help"), self.svc.world_map("g1", "u1", "x"),
         ]
         self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
         replies.append(self.draw())

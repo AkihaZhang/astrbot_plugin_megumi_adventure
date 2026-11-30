@@ -75,6 +75,7 @@ NEW_COLUMNS = [
     ("megumi", "status", "TEXT NOT NULL DEFAULT 'idle'"),  # idle / dispatch
     ("megumi", "dispatch_end", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "gifted_at", "INTEGER NOT NULL DEFAULT 0"),  # 1.2：收到赠送的时间，用于分解冷却
+    ("megumi", "dispatch_region", "TEXT NOT NULL DEFAULT ''"),  # 1.3：派遣目的地
     ("player", "crystals", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "bonus_draws", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "wish", "TEXT NOT NULL DEFAULT ''"),
@@ -89,6 +90,7 @@ NEW_COLUMNS = [
     ("player", "dispatch_done", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "gift_count", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "gift_date", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "dispatch_success", "INTEGER NOT NULL DEFAULT 0"),  # 1.3：派遣成功次数，用于解锁区域
 ]
 
 PLAYER_DEFAULTS = {
@@ -96,10 +98,11 @@ PLAYER_DEFAULTS = {
     "bonus_draws": 0, "wish": "", "title": "", "no_ss_streak": 0, "total_draws": 0,
     "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
+    "dispatch_success": 0,
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
-                 "gifted_at"}
+                 "gifted_at", "dispatch_region"}
 
 
 class Storage:
@@ -225,6 +228,7 @@ class Storage:
         return {
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
+            "dispatch_region": r["dispatch_region"],
             "result": DrawResult.from_dict(json.loads(r["data_json"])),
         }
 

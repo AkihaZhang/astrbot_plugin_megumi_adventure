@@ -72,10 +72,12 @@ def _draw(d: dict) -> str:
     r: DrawResult = d["result"]
     if d.get("compact"):
         stats = " ".join(f"{k[0]}{r.stats.get(k, 0)}" for k in STAT_NAMES)
-        line = f"抓到了【{r.variant}】{_tags(r)}A · {stats} · {draw_footer(d)}"
+        where = f"在【{d['region']}】" if d.get("region") else ""
+        line = f"{where}抓到了【{r.variant}】{_tags(r)}A · {stats} · {draw_footer(d)}"
         extra = draw_extras(d)
         return line + (" · " + "；".join(extra) if extra else "")
-    out = [f"你从惠惠大陆抓到了【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
+    where = f"你在【{d['region']}】" if d.get("region") else "你从惠惠大陆"
+    out = [f"{where}抓到了【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
     if r.line:
         out.append(f"「{r.line}」")
     out.append(draw_footer(d))
@@ -89,7 +91,8 @@ def _detail(d: dict) -> str:
     if d.get("headline"):
         out.append(d["headline"])
     out.append(f"#{d['id']}【{r.variant}】{_tags(r)}")
-    out.append(f"主人：{d['owner']}" + (f" · {d['status']}" if d.get("status") else ""))
+    out.append(f"主人：{d['owner']}" + (f" · 故乡：{d['region']}" if d.get("region") else "")
+               + (f" · {d['status']}" if d.get("status") else ""))
     out += [LINE, *_body(r)]
     if r.line:
         out += [LINE, f"「{r.line}」"]
@@ -113,14 +116,9 @@ def _collection(d: dict) -> str:
 
 def _dex(d: dict) -> str:
     out = [f"{d['owner']} 的惠惠图鉴", f"常驻：{d['got']}/{d['all']}", LINE]
-    row = []
-    for v in d["regular"]:
-        row.append(("✅" if v["owned"] else "⬜") + v["short"])
-        if len(row) == 4:
-            out.append("  ".join(row))
-            row = []
-    if row:
-        out.append("  ".join(row))
+    for g in d.get("groups") or [{"region": "", "items": d["regular"]}]:
+        marks = "  ".join(("✅" if v["owned"] else "⬜") + v["short"] for v in g["items"])
+        out.append(f"{g['region']}：{marks}" if g["region"] else marks)
     if d["festivals"]:
         out.append(LINE)
         for f in d["festivals"]:
@@ -146,7 +144,8 @@ def _bag(d: dict) -> str:
            f"爆裂结晶：{d['crystals']}",
            "今日剩余：" + ("不限" if d["remaining"] is None else f"{d['remaining']} 次") + f" · 额外次数：{d['bonus']}",
            f"今日兑换：{d['exchange']}（{d['exchange_cost']} 结晶/次）",
-           f"今日对决：{d['duel']} · 派遣中：{d['dispatch']}"]
+           f"今日对决：{d['duel']} · 派遣中：{d['dispatch']}",
+           f"大陆探索：{d.get('explore', '-')} 个区域"]
     if d["pity_left"] is not None:
         out.append(f"距保底：{d['pity_left']} 抽")
     if d["wish"]:
@@ -169,11 +168,16 @@ def _harvest(d: dict) -> str:
     for e in d["events"]:
         mark = "✅" if e["success"] else "❌"
         extra = "，额外次数 +1" if e["extra"] else ""
-        out.append(f"{mark} #{e['id']} {e['line']}（+{e['gain']} 结晶{extra}）")
+        where = f"【{e['region']}】" if e.get("region") else ""
+        out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{extra}）")
     out.append(LINE)
     out.append(f"共获得 {d['crystals']} 个结晶" + (f"、{d['draws']} 次额外冒险" if d["draws"] else ""))
     if d["still_out"]:
         out.append(f"还有 {d['still_out']} 只在冒险中")
+    for f in d.get("finds") or []:
+        out.append(f"🌌 在极点发现了传说中的【{f['variant']}】！她跟着回来了（#{f['id']}）")
+    for name in d.get("unlocked") or []:
+        out.append(f"🗺 新区域解锁：【{name}】")
     out += _ach_lines(d.get("achievements"))
     return "\n".join(out)
 
@@ -214,6 +218,20 @@ def _report(d: dict) -> str:
     return "\n".join(out)
 
 
+def _map(d: dict) -> str:
+    out = [f"惠惠大陆地图 · {d['owner']} 已探索 {d['open_count']}/{d['total']}",
+           f"累计派遣成功 {d['success']} 次", LINE]
+    for r in sorted(d["regions"], key=lambda r: r["unlock"]):
+        state = "✅" if r["open"] else f"🔒{r['unlock']}"
+        homes = f" · 故乡：{'、'.join(r['homes'])}" if r["homes"] else ""
+        out.append(f"{state} {r['name']}（看重{r['focus']}，奖励×{r['mult']:g}）{homes}")
+    if d["next"]:
+        out.append(LINE)
+        out.append(f"再成功派遣 {d['next']['need']} 次解锁【{d['next']['name']}】")
+    out.append("派遣：惠惠派遣 #编号 区域名")
+    return "\n".join(out)
+
+
 HELP = """惠惠大陆大冒险 指令
 ━━━━━━━━━━
 惠惠大陆大冒险 — 抓一只惠惠
@@ -227,7 +245,8 @@ HELP = """惠惠大陆大冒险 指令
 惠惠重铸 #编号 — 重新随机属性
 惠惠分解 #编号 — 换成结晶
 ━━━━━━━━━━
-惠惠派遣 #编号 / 惠惠收获
+惠惠地图 — 区域与探索进度
+惠惠派遣 #编号 [区域] / 惠惠收获
 惠惠对决 @某人 [#编号]
 惠惠赠送 #编号 @某人
 惠惠成就 / 惠惠称号 名称
@@ -263,6 +282,8 @@ def to_text(reply: Reply) -> str:
             return _duel(d)
         case "report":
             return _report(d)
+        case "map":
+            return _map(d)
         case "help":
             return HELP
     return str(d)

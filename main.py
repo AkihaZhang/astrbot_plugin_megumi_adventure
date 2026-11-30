@@ -230,13 +230,23 @@ class MegumiAdventure(Star):
         yield await self._reply(event, await self._call(
             self.svc.decompose, gid, uid, self._num(text), "确认" in text))
 
-    @filter.regex(r"^惠惠派遣\s*#?\s*\d+$")
+    @filter.regex(r"^惠惠派遣\s*#?\s*\d+(\s+\S+)?$")
     async def megumi_dispatch(self, event: AstrMessageEvent):
-        """派惠惠去冒险"""
+        """派惠惠去冒险：惠惠派遣 #编号 [区域]"""
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.dispatch, gid, uid, self._num(self._text(event)[4:])))
+        m = re.match(r"#?\s*(\d+)\s*(.*)$", self._text(event)[4:].strip())
+        yield await self._reply(event, await self._call(
+            self.svc.dispatch, gid, uid, int(m.group(1)), m.group(2).strip()))
+
+    @filter.regex(r"^惠惠地图$")
+    async def megumi_map(self, event: AstrMessageEvent):
+        """惠惠大陆地图与探索进度"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.world_map, gid, uid, name))
 
     @filter.regex(r"^惠惠收获$")
     async def megumi_harvest(self, event: AstrMessageEvent):

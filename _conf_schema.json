@@ -113,6 +113,11 @@
     "description": "每人最多同时派遣几只",
     "default": 2
   },
+  "pole_hidden_rate": {
+    "type": "float",
+    "description": "极点派遣成功时带回隐藏款的概率（%）",
+    "default": 3
+  },
   "duel_daily": {
     "type": "int",
     "description": "每人每日主动对决次数",

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .gacha import RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Templates, short_name
+from .gacha import RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Region, Templates, short_name
 from .storage import Storage
 
 # 重复变体转化 / 分解获得的结晶
@@ -48,6 +48,7 @@ ACHIEVEMENTS = [
     Achievement("draws_100", "百抽老手", "累计抽卡 100 次", 20),
     Achievement("duel_10", "决斗者", "对决胜利 10 次", 20),
     Achievement("dispatch_20", "冒险家", "完成 20 次派遣", 20),
+    Achievement("explore_all", "踏遍大陆", "解锁惠惠大陆的全部区域", 50),
 ]
 ACH_BY_NAME = {a.name: a for a in ACHIEVEMENTS}
 
@@ -132,6 +133,10 @@ class MegumiService:
             return None, msg(f"#{draw_id} {row['result'].variant} 正在冒险中，回来后才能{action}。")
         return row, None
 
+    def _region_name(self, r: DrawResult) -> str:
+        region = self.t.region_of(r.variant)
+        return region.name if region else ""
+
     @staticmethod
     def _brief(row: dict) -> dict:
         r: DrawResult = row["result"]
@@ -189,6 +194,7 @@ class MegumiService:
             "bonus_left": bonus_left, "used_bonus": use_bonus,
             "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
             "first": first, "gain": gain, "achievements": achs, "compact": compact, "tip": tip,
+            "region": self._region_name(result),
         })
 
     # ---------- 成就 ----------
@@ -240,6 +246,8 @@ class MegumiService:
                     return p["duel_wins"] >= 10
                 case "dispatch_20":
                     return p["dispatch_done"] >= 20
+                case "explore_all":
+                    return bool(self.t.regions) and len(self.t.unlocked_regions(p["dispatch_success"])) == len(self.t.regions)
             return False
 
         unlocked = []
@@ -275,7 +283,9 @@ class MegumiService:
         if row["status"] != "dispatch":
             return ""
         left = row["dispatch_end"] - now_ts
-        return "已归来" if left <= 0 else f"冒险中 · 剩 {fmt_left(left)}"
+        region = self.t.region(row.get("dispatch_region") or "")
+        where = f"{region.name} · " if region else ""
+        return f"{where}已归来" if left <= 0 else f"{where}冒险中 · 剩 {fmt_left(left)}"
 
     def collection(self, gid: str, uid: str, name: str) -> Reply:
         rows = self.db.list_user(gid, uid, limit=15)
@@ -296,8 +306,16 @@ class MegumiService:
                                                  for v in f.variants]} for f in self.t.festivals]
         hidden = [{"name": v.name if v.name in owned else "？？？", "owned": v.name in owned}
                   for v in self.t.hidden]
+        groups = []
+        for region in self.t.regions:
+            items = [x for x, v in zip(regular, self.t.variants) if v.region == region.name]
+            if items:
+                groups.append({"region": region.name, "items": items})
+        rest = [x for x, v in zip(regular, self.t.variants) if not self.t.region(v.region)]
+        if rest:
+            groups.append({"region": "其他", "items": rest})
         return Reply("dex", {
-            "owner": name, "regular": regular, "festivals": festivals, "hidden": hidden,
+            "owner": name, "regular": regular, "groups": groups, "festivals": festivals, "hidden": hidden,
             "got": sum(1 for r in regular if r["owned"]), "all": len(regular),
         })
 
@@ -312,7 +330,7 @@ class MegumiService:
         return Reply("detail", {
             "id": draw_id, "result": row["result"],
             "owner": self.db.player_name(gid, row["user_id"]),
-            "status": self._status_label(row, now_ts),
+            "status": self._status_label(row, now_ts), "region": self._region_name(row["result"]),
         })
 
     def bag(self, gid: str, uid: str, name: str) -> Reply:
@@ -331,6 +349,7 @@ class MegumiService:
             "duel": f"{p['duel_count']}/{self.cfg_int('duel_daily', 3)}",
             "dispatch": f"{len(dispatching)}/{self.cfg_int('dispatch_max', 2)}",
             "pity_left": pity - p["pity"] if pity > 0 else None,
+            "explore": f"{len(self.t.unlocked_regions(p['dispatch_success']))}/{len(self.t.regions)}",
         })
 
     # ---------- 结晶玩法 ----------
@@ -407,10 +426,28 @@ class MegumiService:
 
     # ---------- 派遣 ----------
 
-    def dispatch(self, gid: str, uid: str, draw_id: int) -> Reply:
+    def _default_region(self, r: DrawResult, unlocked: list[Region]) -> Region:
+        home = self.t.region_of(r.variant)
+        if home and home in unlocked:
+            return home
+        return unlocked[0]
+
+    def dispatch(self, gid: str, uid: str, draw_id: int, region_text: str = "") -> Reply:
         row, err = self._own_idle(gid, uid, draw_id, "再次派遣")
         if err:
             return err
+        p = self.db.get_player(gid, uid, self.today())
+        unlocked = self.t.unlocked_regions(p["dispatch_success"])
+        r: DrawResult = row["result"]
+        if region_text.strip():
+            region = self.t.region(region_text)
+            if region is None:
+                return msg(f"惠惠大陆上没有「{region_text.strip()}」这个地方。发送「惠惠地图」查看所有区域。")
+            if region not in unlocked:
+                return msg(f"【{region.name}】还没解锁：累计派遣成功 {region.unlock} 次后开放"
+                           f"（你现在 {p['dispatch_success']} 次）。")
+        else:
+            region = self._default_region(r, unlocked)
         limit = self.cfg_int("dispatch_max", 2)
         busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
         if len(busy) >= limit:
@@ -418,20 +455,30 @@ class MegumiService:
         hours = max(0.1, self.cfg_float("dispatch_hours", 4))
         now = self.now()
         end = int(now.timestamp() + hours * 3600)
-        self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end)
+        self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end, dispatch_region=region.key)
         back = datetime.fromtimestamp(end, now.tzinfo).strftime("%H:%M")
-        r: DrawResult = row["result"]
-        rate = self.dispatch_rate(r)
-        return msg(f"#{draw_id} {r.variant} 出发冒险了！预计 {back} 归来（{fmt_left(end - int(now.timestamp()))}）。\n"
-                   f"成功率约 {int(rate * 100)}%，归来后发送「惠惠收获」领取奖励。")
+        rate = self.dispatch_rate(r, region)
+        home = self.t.region_of(r.variant) == region
+        return msg(f"#{draw_id} {r.variant} 出发前往【{region.name}】！预计 {back} 归来"
+                   f"（{fmt_left(end - int(now.timestamp()))}）。\n"
+                   f"这里看重{region.focus}，成功率约 {int(rate * 100)}%"
+                   + ("（回到故乡 +10%）" if home else "")
+                   + f"，奖励 ×{region.mult:g}。归来后发送「惠惠收获」领取。")
 
-    @staticmethod
-    def dispatch_rate(r: DrawResult) -> float:
-        return min(0.95, 0.4 + (r.stats.get("体力", 0) + r.stats.get("速度", 0)) * 0.03)
+    def dispatch_rate(self, r: DrawResult, region: Region | None = None) -> float:
+        region = region or self.t.region("north_gate")
+        if region is None:  # 没有区域数据时退回旧公式
+            return min(0.95, 0.4 + (r.stats.get("体力", 0) + r.stats.get("速度", 0)) * 0.03)
+        rate = region.base + (r.stats.get(region.focus, 0) + r.stats.get("体力", 0)) * 0.025
+        if self.t.region_of(r.variant) == region:
+            rate += 0.1
+        return max(0.05, min(0.95, rate))
 
-    def _event_line(self, r: DrawResult, success: bool) -> str:
+    def _event_line(self, r: DrawResult, success: bool, region: Region | None = None) -> str:
         key = "success" if success else "fail"
-        pool = (self.t.dispatch_events.get(r.personality or "", {}).get(key)
+        pool = getattr(region, key, None) if region and self.rng.random() < 0.7 else None
+        pool = (pool
+                or self.t.dispatch_events.get(r.personality or "", {}).get(key)
                 or self.t.dispatch_events.get("通用", {}).get(key)
                 or ["{name}完成了冒险。" if success else "{name}空手而归。"])
         return self.rng.choice(pool).replace("{name}", r.variant)
@@ -439,32 +486,69 @@ class MegumiService:
     def harvest(self, gid: str, uid: str) -> Reply:
         busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
         if not busy:
-            return msg("你没有正在冒险的惠惠。发送「惠惠派遣 #编号」派她们出发吧。")
+            return msg("你没有正在冒险的惠惠。发送「惠惠派遣 #编号 区域」派她们出发吧。")
         now_ts = int(self.now().timestamp())
         ready = [r for r in busy if r["dispatch_end"] <= now_ts]
         if not ready:
             soonest = min(r["dispatch_end"] for r in busy) - now_ts
             return msg(f"还没有惠惠归来，最快的一只还要 {fmt_left(soonest)}。")
-        p = self.db.get_player(gid, uid, self.today())
-        crystals = draws = 0
-        events = []
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        before = {x.key for x in self.t.unlocked_regions(p["dispatch_success"])}
+        crystals = draws = successes = 0
+        events, finds = [], []
+        pole_rate = self.cfg_float("pole_hidden_rate", 3) / 100
         for row in ready:
             r: DrawResult = row["result"]
-            success = self.rng.random() < self.dispatch_rate(r)
-            gain = self.rng.randint(3, 8) + DISPATCH_BONUS[r.rarity] if success else 1
+            region = self.t.region(row.get("dispatch_region") or "north_gate")
+            success = self.rng.random() < self.dispatch_rate(r, region)
+            mult = region.mult if region else 1.0
+            gain = round((self.rng.randint(3, 8) + DISPATCH_BONUS[r.rarity]) * mult) if success else 1
             extra = 1 if success and self.rng.random() < 0.15 else 0
             crystals += gain
             draws += extra
+            successes += int(success)
             events.append({"id": row["id"], "variant": r.variant, "success": success,
-                           "line": self._event_line(r, success), "gain": gain, "extra": extra})
-            self.db.update_megumi(row["id"], status="idle", dispatch_end=0)
+                           "region": region.name if region else "",
+                           "line": self._event_line(r, success, region), "gain": gain, "extra": extra})
+            self.db.update_megumi(row["id"], status="idle", dispatch_end=0, dispatch_region="")
+            # 极点：成功时有很小概率带回隐藏款
+            if success and region and region.key == "pole" and self.t.hidden and self.rng.random() < pole_rate:
+                found = self.engine().build(self.rng.choice(self.t.hidden), "SSS")
+                fid = self.db.insert_megumi(gid, uid, found, today)
+                self.db.add_dex(gid, uid, found.variant)
+                finds.append({"id": fid, "variant": found.variant})
         self.db.update_player(
             gid, uid, crystals=p["crystals"] + crystals, bonus_draws=p["bonus_draws"] + draws,
             dispatch_done=p["dispatch_done"] + len(ready),
+            dispatch_success=p["dispatch_success"] + successes,
         )
+        after = self.t.unlocked_regions(p["dispatch_success"] + successes)
+        unlocked = [x.name for x in after if x.key not in before]
         achs = self.check_achievements(gid, uid)
         return Reply("harvest", {"events": events, "crystals": crystals, "draws": draws,
-                                 "still_out": len(busy) - len(ready), "achievements": achs})
+                                 "still_out": len(busy) - len(ready), "achievements": achs,
+                                 "unlocked": unlocked, "finds": finds})
+
+    def world_map(self, gid: str, uid: str, name: str) -> Reply:
+        p = self.db.get_player(gid, uid, self.today())
+        succ = p["dispatch_success"]
+        homes: dict[str, list[str]] = {}
+        for v in self.t.variants + self.t.all_festival_variants():
+            homes.setdefault(v.region, []).append(short_name(v.name))
+        regions = []
+        for r in self.t.regions:
+            regions.append({
+                "key": r.key, "name": r.name, "focus": r.focus, "mult": r.mult, "unlock": r.unlock,
+                "open": r.unlock <= succ, "x": r.x, "y": r.y, "homes": homes.get(r.name, []),
+            })
+        locked = [r for r in regions if not r["open"]]
+        nxt = min(locked, key=lambda r: r["unlock"]) if locked else None
+        return Reply("map", {
+            "owner": name, "success": succ, "regions": regions,
+            "open_count": len(regions) - len(locked), "total": len(regions),
+            "next": {"name": nxt["name"], "need": nxt["unlock"] - succ} if nxt else None,
+        })
 
     # ---------- 对决 ----------
 

@@ -43,6 +43,27 @@ class Variant:
     lines: list[str] = field(default_factory=list)
     festival: str | None = None  # 节日名称，常驻为 None
     hidden: bool = False
+    region: str = ""  # 故乡区域名
+
+
+@dataclass
+class Region:
+    """惠惠大陆上的一个区域，用作派遣目的地。坐标对应 resources/map.png（786×743）。"""
+    key: str
+    name: str
+    focus: str  # 派遣时看重的属性
+    base: float  # 基础成功率
+    mult: float  # 结晶奖励倍率
+    unlock: int  # 累计派遣成功多少次后解锁
+    x: int = 0
+    y: int = 0
+    aliases: list[str] = field(default_factory=list)
+    success: list[str] = field(default_factory=list)
+    fail: list[str] = field(default_factory=list)
+
+    def matches(self, text: str) -> bool:
+        text = text.strip().removeprefix("惠惠大陆")
+        return text in (self.name, self.key, *self.aliases)
 
 
 @dataclass
@@ -68,6 +89,7 @@ class Templates:
     personalities: list[str]
     hidden: list[Variant] = field(default_factory=list)
     dispatch_events: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    regions: list[Region] = field(default_factory=list)
 
     @classmethod
     def load(cls, path: str | Path) -> Templates:
@@ -93,6 +115,7 @@ class Templates:
             data.get("personalities") or ["平庸"],
             hidden,
             data.get("dispatch_events") or {},
+            [Region(**r) for r in data.get("regions", [])],
         )
 
     def active_festival_variants(self, today: date) -> list[Variant]:
@@ -108,6 +131,19 @@ class Templates:
             if name in (v.name, short_name(v.name)):
                 return v
         return None
+
+    def region(self, text: str) -> Region | None:
+        for r in self.regions:
+            if r.matches(text):
+                return r
+        return None
+
+    def region_of(self, variant_name: str) -> Region | None:
+        v = self.find(variant_name)
+        return self.region(v.region) if v and v.region else None
+
+    def unlocked_regions(self, successes: int) -> list[Region]:
+        return [r for r in self.regions if r.unlock <= successes]
 
     def wishable(self, today: date) -> list[Variant]:
         """可以许愿的变体：常驻 + 当前开放的节日限定（隐藏款不能许愿）。"""

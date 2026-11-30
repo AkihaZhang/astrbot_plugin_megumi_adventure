@@ -6,11 +6,26 @@
 
 from __future__ import annotations
 
+import base64
+from functools import lru_cache
+from pathlib import Path
+
 from .gacha import RARITIES, STAT_NAMES, DrawResult
 from .render import draw_extras, draw_footer
 from .service import Reply
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
+MAP_PATH = Path(__file__).resolve().parent.parent / "resources" / "map.png"
+MAP_W, MAP_H = 786, 743
+
+
+@lru_cache(maxsize=1)
+def map_data_uri() -> str:
+    """地图图片以 data URI 内嵌进模板数据，远端渲染服务不需要访问本机文件。"""
+    try:
+        return "data:image/png;base64," + base64.b64encode(MAP_PATH.read_bytes()).decode()
+    except OSError:
+        return ""
 
 BASE_CSS = """
 <style>
@@ -173,9 +188,11 @@ DEX_TMPL = BASE_CSS + """
     <div class="muted">常驻 {{ got }} / {{ all }}</div>
     <div class="progress"><i style="width: {{ (got * 100 / all) | round(1) }}%"></i></div>
   </div></div>
-  <div class="sec"><div class="grid">
-    {% for v in regular %}<div class="cell {{ 'on' if v.owned }}">{{ v.short }}</div>{% endfor %}
+  {% for g in groups %}
+  <div class="sec"><div class="subhead">{{ g.region }}</div><div class="grid">
+    {% for v in g["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.short }}</div>{% endfor %}
   </div></div>
+  {% endfor %}
   {% for f in festivals %}
   <div class="sec"><div class="subhead">{{ f.name }}</div><div class="grid">
     {% for v in f["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.name }}</div>{% endfor %}
@@ -204,6 +221,48 @@ RANK_TMPL = BASE_CSS + """
 """
 
 
+MAP_TMPL = BASE_CSS + """
+<style>
+.map { position: relative; margin: 0.9rem 1.1rem; border-radius: 0.6rem; overflow: hidden; background: #fff; }
+.map img { display: block; width: 100%; }
+.pin {
+  position: absolute; transform: translate(-50%, -50%); white-space: nowrap;
+  font-size: 0.62rem; font-weight: 700; padding: 0.12rem 0.42rem; border-radius: 0.8rem;
+  border: 0.06rem solid rgba(255,255,255,0.9); box-shadow: 0 0.1rem 0.3rem rgba(0,0,0,0.45);
+}
+.pin.open { background: #f4c656; color: #2a1a10; }
+.pin.lock { background: rgba(30,24,36,0.86); color: rgba(243,236,244,0.75); }
+.legend { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 0.8rem; }
+.lg { font-size: 0.66rem; display: flex; justify-content: space-between; gap: 0.4rem;
+      padding: 0.3rem 0.45rem; border-radius: 0.4rem; background: rgba(255,255,255,0.04); }
+.lg.lock { opacity: 0.5; }
+.lg b { font-weight: 700; }
+</style>
+<div class="card r-SSS">
+  <div class="head"><div style="flex:1">
+    <div class="kicker">惠惠大陆地图</div>
+    <div class="name">{{ owner }}</div>
+    <div class="muted">已探索 {{ open_count }} / {{ total }} · 累计派遣成功 {{ success }} 次</div>
+    <div class="progress"><i style="width: {{ (open_count * 100 / total) | round(1) }}%"></i></div>
+  </div></div>
+  <div class="map">
+    {% if map_uri %}<img src="{{ map_uri }}">{% endif %}
+    {% for r in regions %}
+    <div class="pin {{ 'open' if r.open else 'lock' }}" style="left: {{ r.px }}%; top: {{ r.py }}%">
+      {{ r.name }}{% if not r.open %} · {{ r.unlock }}{% endif %}</div>
+    {% endfor %}
+  </div>
+  <div class="sec legend">
+    {% for r in regions_sorted %}
+    <div class="lg {{ '' if r.open else 'lock' }}"><b>{{ r.name }}</b><span>{{ r.focus }} · ×{{ r.mult }}</span></div>
+    {% endfor %}
+  </div>
+  <div class="foot"><span>{% if next %}再成功派遣 {{ next.need }} 次解锁 {{ next.name }}{% else %}已踏遍整个大陆{% endif %}</span>
+    <span>惠惠派遣 #编号 区域</span></div>
+</div>
+"""
+
+
 def _megumi_data(r: DrawResult) -> dict:
     tags = []
     if r.hidden:
@@ -228,7 +287,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             if d.get("compact"):
                 return None
             data = _megumi_data(d["result"])
-            data.update(kicker="你从惠惠大陆抓到了", foot=draw_footer(d), owner=d["owner"],
+            kicker = f"你在{d['region']}抓到了" if d.get("region") else "你从惠惠大陆抓到了"
+            data.update(kicker=kicker, foot=draw_footer(d), owner=d["owner"],
                         extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
             return MEGUMI_TMPL, data
@@ -236,7 +296,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             data = _megumi_data(d["result"])
             extras = [d["headline"]] if d.get("headline") else []
             extras += [f"解锁成就【{a['name']}】，奖励 {a['reward']} 结晶" for a in d.get("achievements") or []]
-            data.update(kicker=f"#{d['id']}", owner=f"主人：{d['owner']}", extras=extras,
+            kicker = f"#{d['id']}" + (f" · 故乡 {d['region']}" if d.get("region") else "")
+            data.update(kicker=kicker, owner=f"主人：{d['owner']}", extras=extras,
                         foot=d.get("status") or "")
             return MEGUMI_TMPL, data
         case "collection":
@@ -252,4 +313,9 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             if not d["rows"]:
                 return None
             return RANK_TMPL, d
+        case "map":
+            regions = [dict(r, px=round(r["x"] * 100 / MAP_W, 2), py=round(r["y"] * 100 / MAP_H, 2),
+                            mult=f"{r['mult']:g}") for r in d["regions"]]
+            return MAP_TMPL, dict(d, regions=regions, map_uri=map_data_uri(),
+                                  regions_sorted=sorted(regions, key=lambda r: r["unlock"]))
     return None
