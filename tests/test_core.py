@@ -1,0 +1,330 @@
+"""核心逻辑测试，不需要 AstrBot。在插件目录下运行：
+
+    python3 -m unittest discover -s tests
+"""
+
+import json
+import random
+import sqlite3
+import sys
+import tempfile
+import unittest
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from core import cards, render  # noqa: E402
+from core.gacha import STAT_RANGE, GachaEngine, Templates, burst_tier  # noqa: E402
+from core.service import ACHIEVEMENTS, CRYSTAL_VALUE, MegumiService, Reply  # noqa: E402
+from core.storage import Storage  # noqa: E402
+
+T = Templates.load(ROOT / "resources" / "templates.json")
+TZ = timezone(timedelta(hours=8))
+NORMAL_DAY = date(2026, 11, 30)
+XMAS = date(2026, 12, 24)
+ONLY = {r: {k: (1 if k == r else 0) for k in ("A", "S", "SS", "SSS")} for r in ("A", "S", "SS", "SSS")}
+
+
+class GachaTest(unittest.TestCase):
+    def test_templates(self):
+        self.assertEqual(len(T.variants), 29)
+        allv = T.variants + T.all_festival_variants() + T.hidden
+        names = [v.name for v in allv]
+        self.assertEqual(len(names), len(set(names)), "变体名重复")
+        for v in allv:
+            self.assertTrue(v.lines, f"{v.name} 缺台词")
+        self.assertEqual(len(T.hidden), 2)
+        for p in T.personalities:
+            self.assertIn(p, T.dispatch_events, f"性格 {p} 缺派遣事件")
+
+    def test_rarity_distribution(self):
+        eng = GachaEngine(T, pity_threshold=0, rng=random.Random(1))
+        n = 100_000
+        c = Counter(eng.roll_rarity(0)[0] for _ in range(n))
+        for r, expect in {"A": 0.60, "S": 0.28, "SS": 0.10, "SSS": 0.02}.items():
+            self.assertAlmostEqual(c[r] / n, expect, delta=0.01, msg=r)
+
+    def test_weights_fallback(self):
+        eng = GachaEngine(T, weights={"A": 0, "S": 0, "SS": 0, "SSS": 0})
+        self.assertEqual(eng.weights["A"], 60.0)
+
+    def test_pity(self):
+        eng = GachaEngine(T, weights=ONLY["A"], pity_threshold=50, hidden_rate=0, rng=random.Random(2))
+        pity = 0
+        for i in range(1, 50):
+            r = eng.draw(pity, NORMAL_DAY)
+            self.assertEqual(r.rarity, "A", i)
+            pity = eng.next_pity(pity, r)
+        r = eng.draw(pity, NORMAL_DAY)
+        self.assertEqual((r.rarity, r.pity_triggered), ("SSS", True))
+
+    def test_unlocks_and_ranges(self):
+        rng = random.Random(3)
+        for rarity in ("A", "S", "SS", "SSS"):
+            eng = GachaEngine(T, weights=ONLY[rarity], pity_threshold=0, hidden_rate=0, rng=rng)
+            for _ in range(300):
+                r = eng.draw(0, NORMAL_DAY)
+                for v in r.stats.values():
+                    self.assertGreaterEqual(v, STAT_RANGE[rarity][0])
+                    self.assertLessEqual(v, 10)
+                self.assertEqual(r.personality is not None, rarity != "A")
+                self.assertEqual(r.affection is not None, rarity in ("SS", "SSS"))
+                self.assertEqual(r.burst is not None, rarity == "SSS")
+
+    def test_hidden_and_wish_and_reroll(self):
+        eng = GachaEngine(T, weights=ONLY["A"], hidden_rate=1.0, rng=random.Random(4))
+        r = eng.draw(0, NORMAL_DAY)
+        self.assertTrue(r.hidden)
+        self.assertEqual(r.rarity, "SSS")
+        eng = GachaEngine(T, hidden_rate=0, rng=random.Random(4))
+        wish = T.find("龙女")
+        r = eng.draw(0, NORMAL_DAY, wish=wish)
+        self.assertEqual((r.variant, r.wished), ("龙女惠惠", True))
+        new = eng.reroll(r)
+        self.assertEqual((new.variant, new.rarity), (r.variant, r.rarity))
+        self.assertIsNone(T.find("不存在"))
+        self.assertNotIn(T.find("圣诞"), T.wishable(NORMAL_DAY))
+        self.assertIn(T.find("圣诞"), T.wishable(XMAS))
+        self.assertNotIn(T.hidden[0], T.wishable(XMAS))
+
+    def test_festival_pool(self):
+        eng = GachaEngine(T, festival_rate=1.0, rng=random.Random(5))
+        self.assertIn(eng.pick_variant(XMAS).name, {"圣诞树惠惠", "圣诞惠惠"})
+        self.assertIsNone(eng.pick_variant(NORMAL_DAY).festival)
+        self.assertTrue(T.festivals[2].active(date(2026, 11, 1)))
+        self.assertFalse(T.festivals[2].active(date(2026, 11, 3)))
+
+    def test_burst_tier(self):
+        self.assertEqual(burst_tier(1), "微弱")
+        self.assertEqual(burst_tier(50), "充盈")
+        self.assertEqual(burst_tier(100), "⭐爆裂")
+
+
+class Clock:
+    def __init__(self):
+        self.t = datetime(2026, 11, 30, 12, 0, tzinfo=TZ)
+        self.m = 1000.0
+
+    def now(self):
+        return self.t
+
+    def mono(self):
+        return self.m
+
+    def advance(self, seconds):
+        self.t += timedelta(seconds=seconds)
+        self.m += seconds
+
+
+class ServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db = Storage(Path(self.tmp.name) / "t.db")
+        self.cfg = {"cooldown_seconds": 0, "hidden_rate": 0, "festival_rate": 0, "group_rate_per_minute": 0}
+        self.clock = Clock()
+        self.svc = MegumiService(self.db, T, lambda k, d: self.cfg.get(k, d),
+                                 self.clock.now, self.clock.mono, random.Random(7))
+
+    def tearDown(self):
+        self.db.close()
+        self.tmp.cleanup()
+
+    def draw(self, uid="u1", gid="g1"):
+        return self.svc.draw(gid, uid, "玩家" + uid)
+
+    def player(self, uid="u1", gid="g1"):
+        return self.db.get_player(gid, uid, self.svc.today())
+
+    def test_draw_limit_bonus_and_groups(self):
+        for _ in range(5):
+            self.assertEqual(self.draw().kind, "draw")
+        r = self.draw()
+        self.assertEqual(r.kind, "msg")
+        self.assertIn("用完", r.data["text"])
+        self.db.add_bonus_draws("g1", "u1", 1)
+        r = self.draw()
+        self.assertTrue(r.data["used_bonus"])
+        self.assertEqual(self.player()["bonus_draws"], 0)
+        self.assertEqual(self.draw("u1", "g2").kind, "draw")  # 其他群不受影响
+        self.clock.advance(86400)
+        self.assertEqual(self.draw().kind, "draw")  # 跨天重置
+
+    def test_duplicates_give_crystals(self):
+        self.cfg.update(daily_limit=0, **{f"rate_{k}": v for k, v in
+                                          {"a": 1, "s": 0, "ss": 0, "sss": 0}.items()}, pity_threshold=0)
+        gained = 0
+        for _ in range(60):
+            d = self.draw().data
+            if not d["first"]:
+                self.assertEqual(d["gain"], CRYSTAL_VALUE["A"])
+                gained += d["gain"]
+        ach_reward = sum(a.reward for a in ACHIEVEMENTS if a.key in self.db.achievements("g1", "u1"))
+        self.assertEqual(self.player()["crystals"], gained + ach_reward)
+        self.assertGreater(gained, 0)
+
+    def test_cooldown_and_group_rate(self):
+        self.cfg.update(cooldown_seconds=10, group_rate_per_minute=3, daily_limit=0)
+        self.assertEqual(self.draw().kind, "draw")
+        self.assertIn("秒后", self.draw().data["text"])
+        self.draw("u2"), self.draw("u3")
+        self.assertIn("忙不过来", self.draw("u4").data["text"])
+        self.clock.advance(61)
+        self.assertEqual(self.draw("u4").kind, "draw")
+
+    def test_exchange_wish_reroll_decompose(self):
+        self.db.add_crystals("g1", "u1", 100)
+        r = self.svc.exchange("g1", "u1", 2)
+        self.assertIn("获得 2 次", r.data["text"])
+        self.assertEqual(self.player()["bonus_draws"], 2)
+        self.assertIn("最多兑换", self.svc.exchange("g1", "u1", 4).data["text"])
+        self.assertIn("龙女惠惠", self.svc.wish("g1", "u1", "龙女").data["text"])
+        self.assertIn("已经许愿", self.svc.wish("g1", "u1", "猫娘").data["text"])
+        self.assertIn("不能许愿", self.svc.wish("g2", "u1", "爆裂女神").data["text"])
+        d = self.draw().data
+        self.assertEqual(d["result"].variant, "龙女惠惠")
+        self.assertTrue(d["result"].wished)
+        self.assertEqual(self.player()["wish"], "")
+        before = self.player()["crystals"]
+        rr = self.svc.reroll("g1", "u1", d["id"])
+        self.assertEqual(rr.kind, "detail")
+        self.assertLess(self.player()["crystals"], before)
+        self.assertIn("没有编号", self.svc.reroll("g1", "u2", d["id"]).data["text"])
+        rarity = self.db.get_megumi("g1", d["id"])["result"].rarity
+        r = self.svc.decompose("g1", "u1", d["id"], confirmed=False)
+        if rarity in ("SS", "SSS"):
+            self.assertIn("确认", r.data["text"])
+            r = self.svc.decompose("g1", "u1", d["id"], confirmed=True)
+        self.assertIn("化作了", r.data["text"])
+        self.assertIsNone(self.db.get_megumi("g1", d["id"]))
+        self.assertIn("龙女惠惠", self.db.dex("g1", "u1"))  # 分解不影响图鉴
+
+    def test_dispatch_and_harvest(self):
+        self.cfg.update(dispatch_hours=4, dispatch_max=1)
+        a, b = self.draw().data["id"], self.draw().data["id"]
+        self.assertIn("出发冒险", self.svc.dispatch("g1", "u1", a).data["text"])
+        self.assertIn("最多同时派遣", self.svc.dispatch("g1", "u1", b).data["text"])
+        self.assertIn("冒险中", self.svc.reroll("g1", "u1", a).data["text"])
+        self.assertIn("还没有惠惠归来", self.svc.harvest("g1", "u1").data["text"])
+        self.assertIn("冒险中", render.to_text(self.svc.collection("g1", "u1", "x")))
+        self.clock.advance(4 * 3600 + 1)
+        before = self.player()["crystals"]
+        h = self.svc.harvest("g1", "u1")
+        self.assertEqual(h.kind, "harvest")
+        self.assertEqual(len(h.data["events"]), 1)
+        self.assertEqual(self.player()["crystals"], before + h.data["crystals"])
+        self.assertEqual(self.player()["dispatch_done"], 1)
+        self.assertEqual(self.db.get_megumi("g1", a)["status"], "idle")
+        self.assertIn("没有正在冒险", self.svc.harvest("g1", "u1").data["text"])
+
+    def test_duel_and_gift(self):
+        self.cfg.update(duel_daily=2)
+        self.assertIn("没有能出战", self.svc.duel("g1", "u1", "a", "u2").data["text"])
+        self.draw("u1"), self.draw("u2")
+        self.assertIn("不能和自己", self.svc.duel("g1", "u1", "a", "u1").data["text"])
+        for _ in range(2):
+            r = self.svc.duel("g1", "u1", "a", "u2")
+            self.assertEqual(r.kind, "duel")
+            self.assertIn(r.data["winner"], ("attacker", "defender", None))
+        self.assertIn("用完", self.svc.duel("g1", "u1", "a", "u2").data["text"])
+        mine = self.db.list_user("g1", "u1")[0]["id"]
+        self.assertIn("送给了", self.svc.gift("g1", "u1", mine, "u3").data["text"])
+        self.assertEqual(self.db.get_megumi("g1", mine)["user_id"], "u3")
+        self.assertIn("没有编号", self.svc.gift("g1", "u1", mine, "u3").data["text"])
+
+    def test_achievements_and_title(self):
+        d = self.draw().data
+        self.assertIn("初入大陆", [a["name"] for a in d["achievements"]])
+        self.assertFalse(d["compact"])  # 有成就时不压缩
+        self.assertIn("没有解锁", self.svc.set_title("g1", "u1", "图鉴大师").data["text"])
+        self.assertIn("已佩戴", self.svc.set_title("g1", "u1", "初入大陆").data["text"])
+        self.assertEqual(self.player()["title"], "初入大陆")
+        self.assertIn("没有这个称号", self.svc.set_title("g1", "u1", "乱写").data["text"])
+        r = self.svc.achievements("g1", "u1", "x")
+        self.assertEqual(sum(a["done"] for a in r.data["items"]), 1)
+
+    def test_compact_a(self):
+        self.cfg.update(daily_limit=0, rate_a=1, rate_s=0, rate_ss=0, rate_sss=0, pity_threshold=0)
+        self.draw()
+        d = self.draw().data
+        self.assertTrue(d["compact"])
+        self.assertEqual(render.to_text(Reply("draw", d)).count("\n"), 0)
+        self.assertIsNone(cards.build(Reply("draw", d)))
+
+    def test_report(self):
+        self.cfg.update(daily_limit=0)
+        for _ in range(4):
+            self.draw("u1")
+        self.draw("u2")
+        today = self.svc.today()
+        r = self.svc.report("g1", today)
+        self.assertEqual((r.data["total"], r.data["players"]), (5, 2))
+        self.assertIsNone(self.svc.report("g1", "2000-01-01"))
+        self.assertIn("日报", render.to_text(r))
+
+    def test_admin(self):
+        self.svc.grant("g1", ["u1", "u2"], "结晶", 7)
+        self.assertEqual(self.player("u2")["crystals"], 7)
+        self.svc.grant("g1", ["u1"], "次数", 2)
+        self.assertEqual(self.player()["bonus_draws"], 2)
+        i = self.draw().data["id"]
+        self.assertIn("已删除", self.svc.admin_delete("g1", i).data["text"])
+
+    def test_every_reply_renders(self):
+        self.cfg.update(daily_limit=0)
+        for _ in range(3):
+            self.draw()
+        i = self.db.list_user("g1", "u1")[0]["id"]
+        self.db.add_crystals("g1", "u1", 100)
+        self.draw("u2")
+        replies = [
+            self.svc.collection("g1", "u1", "x"), self.svc.dex("g1", "u1", "x"),
+            self.svc.ranking("g1"), self.svc.detail("g1", i), self.svc.bag("g1", "u1", "x"),
+            self.svc.achievements("g1", "u1", "x"), self.svc.reroll("g1", "u1", i),
+            self.svc.duel("g1", "u1", "x", "u2"), Reply("help"),
+        ]
+        self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
+        replies.append(self.draw())
+        for r in replies:
+            self.assertTrue(render.to_text(r), r.kind)
+            built = cards.build(r)
+            if built:
+                json.dumps(built[1], ensure_ascii=False)  # 模板数据必须能序列化发给渲染服务
+
+
+class MigrationTest(unittest.TestCase):
+    def test_v1_database_upgrades(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            conn = sqlite3.connect(path)
+            conn.executescript("""
+                CREATE TABLE huihui (id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL,
+                  user_id TEXT NOT NULL, variant TEXT NOT NULL, rarity TEXT NOT NULL,
+                  rarity_rank INTEGER NOT NULL, data_json TEXT NOT NULL, created_at INTEGER NOT NULL);
+                CREATE TABLE player (group_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+                  pity INTEGER NOT NULL DEFAULT 0, today_count INTEGER NOT NULL DEFAULT 0,
+                  last_date TEXT NOT NULL DEFAULT '', PRIMARY KEY (group_id, user_id));
+            """)
+            r = GachaEngine(T, rng=random.Random(1)).draw(0, NORMAL_DAY)
+            conn.execute("INSERT INTO huihui (group_id,user_id,variant,rarity,rarity_rank,data_json,created_at)"
+                         " VALUES ('g','u',?,?,0,?,1796000000)",
+                         (r.variant, r.rarity, json.dumps(r.to_dict(), ensure_ascii=False)))
+            conn.execute("INSERT INTO player (group_id,user_id,name,pity,today_count,last_date)"
+                         " VALUES ('g','u','老玩家',3,1,'2026-11-30')")
+            conn.commit()
+            conn.close()
+            db = Storage(path)
+            p = db.get_player("g", "u", "2026-11-30")
+            self.assertEqual((p["name"], p["pity"], p["today_count"], p["total_draws"]), ("老玩家", 3, 1, 1))
+            self.assertEqual(db.dex("g", "u"), {r.variant})
+            row = db.get_megumi("g", 1)
+            self.assertEqual(row["status"], "idle")
+            self.assertEqual(len(db.day_draws("g", "2026-11-30")), 1)
+            db.close()
+            Storage(path).close()  # 重复打开不报错
+
+
+if __name__ == "__main__":
+    unittest.main()

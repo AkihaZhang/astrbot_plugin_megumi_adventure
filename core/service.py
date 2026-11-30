@@ -1,0 +1,594 @@
+"""业务层：所有玩法规则都在这里。不依赖 AstrBot，可单独测试。
+
+每个方法返回一个 Reply（kind + data），由 render.py 转成文字、cards.py 转成图片。
+方法都是同步的，插件里在锁内用 asyncio.to_thread 调用。
+"""
+
+from __future__ import annotations
+
+import random
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from .gacha import RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Templates, short_name
+from .storage import Storage
+
+# 重复变体转化 / 分解获得的结晶
+CRYSTAL_VALUE = {"A": 1, "S": 3, "SS": 10, "SSS": 30}
+REROLL_COST = {"A": 2, "S": 5, "SS": 15, "SSS": 40}
+DISPATCH_BONUS = {"A": 0, "S": 2, "SS": 5, "SSS": 10}
+DUEL_RARITY_POWER = {"A": 0, "S": 3, "SS": 6, "SSS": 10}
+# 性格克制环：每个性格克制下一个，最后一个克制第一个
+COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
+                "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
+
+
+@dataclass(frozen=True)
+class Achievement:
+    key: str
+    name: str
+    desc: str
+    reward: int
+
+
+ACHIEVEMENTS = [
+    Achievement("first_draw", "初入大陆", "第一次抓到惠惠", 5),
+    Achievement("first_sss", "爆裂觉醒", "第一次抓到 SSS", 20),
+    Achievement("dex_10", "小有收藏", "图鉴集齐 10 种常驻", 15),
+    Achievement("dex_all", "图鉴大师", "集齐全部常驻变体", 100),
+    Achievement("festival", "节日限定", "抓到任意节日限定", 10),
+    Achievement("hidden", "传说遭遇", "抓到隐藏款", 50),
+    Achievement("unlucky_30", "非酋认证", "连续 30 抽没出 SS 以上", 20),
+    Achievement("lucky_double", "欧皇降临", "一天内抓到 2 只 SSS", 30),
+    Achievement("burst_star", "爆裂之极", "拥有爆裂值 ⭐爆裂 档的惠惠", 30),
+    Achievement("draws_100", "百抽老手", "累计抽卡 100 次", 20),
+    Achievement("duel_10", "决斗者", "对决胜利 10 次", 20),
+    Achievement("dispatch_20", "冒险家", "完成 20 次派遣", 20),
+]
+ACH_BY_NAME = {a.name: a for a in ACHIEVEMENTS}
+
+
+@dataclass
+class Reply:
+    kind: str  # msg / draw / detail / collection / dex / ranking / bag / achievements / harvest / duel / report / help
+    data: dict = field(default_factory=dict)
+    at: bool = True  # 是否 @ 发送者
+
+
+def msg(text: str, at: bool = True) -> Reply:
+    return Reply("msg", {"text": text}, at)
+
+
+def fmt_left(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    h, m = seconds // 3600, (seconds % 3600) // 60
+    if h and m:
+        return f"{h} 小时 {m} 分"
+    if h:
+        return f"{h} 小时"
+    return f"{max(m, 1)} 分钟"
+
+
+class MegumiService:
+    def __init__(
+        self,
+        storage: Storage,
+        templates: Templates,
+        cfg: Callable[[str, Any], Any],
+        now_fn: Callable[[], datetime],
+        mono_fn: Callable[[], float] = time.monotonic,
+        rng: random.Random | None = None,
+    ) -> None:
+        self.db = storage
+        self.t = templates
+        self._cfg = cfg
+        self.now = now_fn
+        self.mono = mono_fn
+        self.rng = rng or random.Random()
+        self._last_draw: dict[tuple[str, str], float] = {}
+        self._group_hits: dict[str, deque] = {}
+
+    # ---------- 工具 ----------
+
+    def cfg_int(self, key: str, default: int) -> int:
+        try:
+            return int(self._cfg(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def cfg_float(self, key: str, default: float) -> float:
+        try:
+            return float(self._cfg(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    def today(self) -> str:
+        return self.now().date().isoformat()
+
+    def engine(self) -> GachaEngine:
+        return GachaEngine(
+            self.t,
+            weights={
+                "A": self.cfg_float("rate_a", 60), "S": self.cfg_float("rate_s", 28),
+                "SS": self.cfg_float("rate_ss", 10), "SSS": self.cfg_float("rate_sss", 2),
+            },
+            pity_threshold=self.cfg_int("pity_threshold", 50),
+            festival_rate=self.cfg_float("festival_rate", 20) / 100,
+            enable_festival=bool(self._cfg("enable_festival", True)),
+            hidden_rate=self.cfg_float("hidden_rate", 0.3) / 100,
+            rng=self.rng,
+        )
+
+    def _own_idle(self, gid: str, uid: str, draw_id: int, action: str) -> tuple[dict | None, Reply | None]:
+        row = self.db.get_megumi(gid, draw_id)
+        if row is None or row["user_id"] != uid:
+            return None, msg(f"你在本群没有编号 #{draw_id} 的惠惠。")
+        if row["status"] == "dispatch":
+            return None, msg(f"#{draw_id} {row['result'].variant} 正在冒险中，回来后才能{action}。")
+        return row, None
+
+    @staticmethod
+    def _brief(row: dict) -> dict:
+        r: DrawResult = row["result"]
+        return {"id": row["id"], "variant": r.variant, "rarity": r.rarity}
+
+    # ---------- 抽卡 ----------
+
+    def draw(self, gid: str, uid: str, name: str) -> Reply:
+        now_m = self.mono()
+        rate = self.cfg_int("group_rate_per_minute", 20)
+        hits = self._group_hits.setdefault(gid, deque())
+        while hits and now_m - hits[0] > 60:
+            hits.popleft()
+        if rate > 0 and len(hits) >= rate:
+            return msg("惠惠们忙不过来了，大家稍等一分钟再出发吧。")
+
+        cooldown = self.cfg_int("cooldown_seconds", 10)
+        last = self._last_draw.get((gid, uid))
+        if cooldown > 0 and last is not None and now_m - last < cooldown:
+            return msg(f"惠惠们还在休息，{int(cooldown - (now_m - last)) + 1} 秒后再来吧。")
+
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        daily = self.cfg_int("daily_limit", 5)
+        use_bonus = daily > 0 and p["today_count"] >= daily
+        if use_bonus and p["bonus_draws"] <= 0:
+            cost = self.cfg_int("exchange_cost", 5)
+            hint = f"\n你有 {p['crystals']} 个爆裂结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
+            return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
+
+        wish = self.t.find(p["wish"]) if p["wish"] else None
+        eng = self.engine()
+        result = eng.draw(p["pity"], self.now().date(), wish=wish)
+        draw_id = self.db.insert_megumi(gid, uid, result, today)
+        first = self.db.add_dex(gid, uid, result.variant)
+        gain = 0 if first else CRYSTAL_VALUE[result.rarity]
+        new_count = p["today_count"] + (0 if use_bonus else 1)
+        bonus_left = p["bonus_draws"] - (1 if use_bonus else 0)
+        new_pity = eng.next_pity(p["pity"], result)
+        self.db.update_player(
+            gid, uid, name=name, pity=new_pity, last_date=today, today_count=new_count,
+            bonus_draws=bonus_left, wish="",
+            no_ss_streak=0 if result.rank >= RARITY_RANK["SS"] else p["no_ss_streak"] + 1,
+            total_draws=p["total_draws"] + 1, crystals=p["crystals"] + gain,
+        )
+        hits.append(now_m)
+        self._last_draw[(gid, uid)] = now_m
+        achs = self.check_achievements(gid, uid, result)
+        pity_threshold = self.cfg_int("pity_threshold", 50)
+        compact = bool(self._cfg("compact_a", True)) and result.rarity == "A" and not achs
+        return Reply("draw", {
+            "id": draw_id, "result": result, "owner": name, "title": p["title"],
+            "remaining": daily - new_count if daily > 0 else None,
+            "bonus_left": bonus_left, "used_bonus": use_bonus,
+            "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
+            "first": first, "gain": gain, "achievements": achs, "compact": compact,
+        })
+
+    # ---------- 成就 ----------
+
+    def check_achievements(self, gid: str, uid: str, result: DrawResult | None = None) -> list[dict]:
+        have = self.db.achievements(gid, uid)
+        todo = [a for a in ACHIEVEMENTS if a.key not in have]
+        if not todo:
+            return []
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        dex = self.db.dex(gid, uid)
+        regular = {v.name for v in self.t.variants}
+        fest = {v.name for v in self.t.all_festival_variants()}
+        hidden = {v.name for v in self.t.hidden}
+        holds = None
+
+        def held() -> list[DrawResult]:
+            nonlocal holds
+            if holds is None:
+                holds = [r["result"] for r in self.db.list_user(gid, uid, limit=0)]
+            return holds
+
+        def cond(key: str) -> bool:
+            match key:
+                case "first_draw":
+                    return p["total_draws"] >= 1
+                case "first_sss":
+                    return (result is not None and result.rarity == "SSS") or any(
+                        r.rarity == "SSS" for r in held())
+                case "dex_10":
+                    return len(dex & regular) >= 10
+                case "dex_all":
+                    return regular <= dex
+                case "festival":
+                    return bool(dex & fest)
+                case "hidden":
+                    return bool(dex & hidden)
+                case "unlucky_30":
+                    return p["no_ss_streak"] >= 30
+                case "lucky_double":
+                    return self.db.sss_drawn_on(gid, uid, today) >= 2
+                case "burst_star":
+                    return (result is not None and result.burst_tier == TOP_BURST_TIER) or any(
+                        r.burst_tier == TOP_BURST_TIER for r in held())
+                case "draws_100":
+                    return p["total_draws"] >= 100
+                case "duel_10":
+                    return p["duel_wins"] >= 10
+                case "dispatch_20":
+                    return p["dispatch_done"] >= 20
+            return False
+
+        unlocked = []
+        for a in todo:
+            if cond(a.key) and self.db.add_achievement(gid, uid, a.key):
+                self.db.add_crystals(gid, uid, a.reward)
+                unlocked.append({"name": a.name, "desc": a.desc, "reward": a.reward})
+        return unlocked
+
+    def achievements(self, gid: str, uid: str, name: str) -> Reply:
+        have = self.db.achievements(gid, uid)
+        p = self.db.get_player(gid, uid, self.today())
+        items = [{"name": a.name, "desc": a.desc, "reward": a.reward, "done": a.key in have}
+                 for a in ACHIEVEMENTS]
+        return Reply("achievements", {"owner": name, "title": p["title"], "items": items})
+
+    def set_title(self, gid: str, uid: str, title: str) -> Reply:
+        title = title.strip()
+        if title in ("", "无", "取消"):
+            self.db.update_player(gid, uid, title="")
+            return msg("已取下称号。")
+        a = ACH_BY_NAME.get(title)
+        if a is None:
+            return msg("没有这个称号。发送「惠惠成就」查看已解锁的称号。")
+        if a.key not in self.db.achievements(gid, uid):
+            return msg(f"你还没有解锁「{title}」：{a.desc}。")
+        self.db.update_player(gid, uid, title=title)
+        return msg(f"已佩戴称号【{title}】。")
+
+    # ---------- 查询 ----------
+
+    def _status_label(self, row: dict, now_ts: int) -> str:
+        if row["status"] != "dispatch":
+            return ""
+        left = row["dispatch_end"] - now_ts
+        return "已归来" if left <= 0 else f"冒险中 · 剩 {fmt_left(left)}"
+
+    def collection(self, gid: str, uid: str, name: str) -> Reply:
+        rows = self.db.list_user(gid, uid, limit=15)
+        counts = self.db.count_by_rarity(gid, uid)
+        p = self.db.get_player(gid, uid, self.today())
+        now_ts = int(self.now().timestamp())
+        items = [dict(self._brief(r), status=self._status_label(r, now_ts)) for r in rows]
+        return Reply("collection", {
+            "owner": name, "title": p["title"], "counts": counts,
+            "total": sum(counts.values()), "items": items,
+        })
+
+    def dex(self, gid: str, uid: str, name: str) -> Reply:
+        owned = self.db.dex(gid, uid)
+        regular = [{"name": v.name, "short": short_name(v.name), "owned": v.name in owned}
+                   for v in self.t.variants]
+        festivals = [{"name": f.name, "items": [{"name": v.name, "owned": v.name in owned}
+                                                 for v in f.variants]} for f in self.t.festivals]
+        hidden = [{"name": v.name if v.name in owned else "？？？", "owned": v.name in owned}
+                  for v in self.t.hidden]
+        return Reply("dex", {
+            "owner": name, "regular": regular, "festivals": festivals, "hidden": hidden,
+            "got": sum(1 for r in regular if r["owned"]), "all": len(regular),
+        })
+
+    def ranking(self, gid: str) -> Reply:
+        return Reply("ranking", {"rows": self.db.ranking(gid, 10)}, at=False)
+
+    def detail(self, gid: str, draw_id: int) -> Reply:
+        row = self.db.get_megumi(gid, draw_id)
+        if row is None:
+            return msg(f"本群没有编号 #{draw_id} 的惠惠。")
+        now_ts = int(self.now().timestamp())
+        return Reply("detail", {
+            "id": draw_id, "result": row["result"],
+            "owner": self.db.player_name(gid, row["user_id"]),
+            "status": self._status_label(row, now_ts),
+        })
+
+    def bag(self, gid: str, uid: str, name: str) -> Reply:
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        daily = self.cfg_int("daily_limit", 5)
+        ex_max = self.cfg_int("exchange_daily_max", 5)
+        pity = self.cfg_int("pity_threshold", 50)
+        dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
+        return Reply("bag", {
+            "owner": name, "title": p["title"], "crystals": p["crystals"],
+            "remaining": max(0, daily - p["today_count"]) if daily > 0 else None,
+            "bonus": p["bonus_draws"], "wish": p["wish"],
+            "exchange": f"{p['exchange_count']}/{ex_max}" if ex_max > 0 else f"{p['exchange_count']}/不限",
+            "exchange_cost": self.cfg_int("exchange_cost", 5),
+            "duel": f"{p['duel_count']}/{self.cfg_int('duel_daily', 3)}",
+            "dispatch": f"{len(dispatching)}/{self.cfg_int('dispatch_max', 2)}",
+            "pity_left": pity - p["pity"] if pity > 0 else None,
+        })
+
+    # ---------- 结晶玩法 ----------
+
+    def decompose(self, gid: str, uid: str, draw_id: int, confirmed: bool) -> Reply:
+        row, err = self._own_idle(gid, uid, draw_id, "分解")
+        if err:
+            return err
+        r: DrawResult = row["result"]
+        value = CRYSTAL_VALUE[r.rarity]
+        if r.rank >= RARITY_RANK["SS"] and not confirmed:
+            return msg(f"#{draw_id} 是 {r.rarity} 级的{r.variant}，分解后无法恢复，只能得到 {value} 个结晶。\n"
+                       f"确定要分解请发送「惠惠分解 #{draw_id} 确认」。")
+        self.db.delete_megumi(draw_id)
+        self.db.add_crystals(gid, uid, value)
+        p = self.db.get_player(gid, uid, self.today())
+        return msg(f"#{draw_id} {r.variant}（{r.rarity}）化作了 {value} 个爆裂结晶。当前结晶：{p['crystals']}")
+
+    def exchange(self, gid: str, uid: str, n: int) -> Reply:
+        n = max(1, min(int(n or 1), 20))
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        cost = self.cfg_int("exchange_cost", 5)
+        ex_max = self.cfg_int("exchange_daily_max", 5)
+        if ex_max > 0 and p["exchange_count"] + n > ex_max:
+            left = max(0, ex_max - p["exchange_count"])
+            return msg(f"每天最多兑换 {ex_max} 次，今天还能兑换 {left} 次。")
+        if p["crystals"] < cost * n:
+            return msg(f"兑换 {n} 次需要 {cost * n} 个结晶，你只有 {p['crystals']} 个。")
+        self.db.update_player(
+            gid, uid, crystals=p["crystals"] - cost * n, bonus_draws=p["bonus_draws"] + n,
+            exchange_count=p["exchange_count"] + n, exchange_date=today,
+        )
+        return msg(f"消耗 {cost * n} 个结晶，获得 {n} 次额外冒险（今日次数用完后自动使用）。\n"
+                   f"剩余结晶：{p['crystals'] - cost * n} · 额外次数：{p['bonus_draws'] + n}")
+
+    def reroll(self, gid: str, uid: str, draw_id: int) -> Reply:
+        row, err = self._own_idle(gid, uid, draw_id, "重铸")
+        if err:
+            return err
+        old: DrawResult = row["result"]
+        cost = REROLL_COST[old.rarity]
+        p = self.db.get_player(gid, uid, self.today())
+        if p["crystals"] < cost:
+            return msg(f"重铸 {old.rarity} 级惠惠需要 {cost} 个结晶，你只有 {p['crystals']} 个。")
+        new = self.engine().reroll(old)
+        self.db.update_megumi(draw_id, result=new)
+        self.db.update_player(gid, uid, crystals=p["crystals"] - cost)
+        achs = self.check_achievements(gid, uid, new)
+        return Reply("detail", {
+            "id": draw_id, "result": new, "owner": self.db.player_name(gid, uid), "status": "",
+            "headline": f"消耗 {cost} 个结晶重铸完成！属性总和 {old.stat_total} → {new.stat_total}",
+            "achievements": achs,
+        })
+
+    def wish(self, gid: str, uid: str, name: str) -> Reply:
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        if p["wish"]:
+            return msg(f"你已经许愿了【{p['wish']}】，下一抽就会实现，先去冒险吧。")
+        v = self.t.find(name)
+        if v is None or v not in self.t.wishable(self.now().date()):
+            return msg("找不到这个变体，或者它现在不能许愿（隐藏款不能许愿，节日限定只在活动期间可以）。")
+        cost = self.cfg_int("wish_cost", 20)
+        if p["crystals"] < cost:
+            return msg(f"许愿需要 {cost} 个结晶，你只有 {p['crystals']} 个。")
+        self.db.update_player(gid, uid, wish=v.name, crystals=p["crystals"] - cost)
+        return msg(f"消耗 {cost} 个结晶，向惠惠大陆许愿【{v.name}】。下一次冒险必定遇到她（评级仍然随机）。")
+
+    # ---------- 派遣 ----------
+
+    def dispatch(self, gid: str, uid: str, draw_id: int) -> Reply:
+        row, err = self._own_idle(gid, uid, draw_id, "再次派遣")
+        if err:
+            return err
+        limit = self.cfg_int("dispatch_max", 2)
+        busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
+        if len(busy) >= limit:
+            return msg(f"最多同时派遣 {limit} 只惠惠，先发送「惠惠收获」领取已归来的吧。")
+        hours = max(0.1, self.cfg_float("dispatch_hours", 4))
+        now = self.now()
+        end = int(now.timestamp() + hours * 3600)
+        self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end)
+        back = datetime.fromtimestamp(end, now.tzinfo).strftime("%H:%M")
+        r: DrawResult = row["result"]
+        rate = self.dispatch_rate(r)
+        return msg(f"#{draw_id} {r.variant} 出发冒险了！预计 {back} 归来（{fmt_left(end - int(now.timestamp()))}）。\n"
+                   f"成功率约 {int(rate * 100)}%，归来后发送「惠惠收获」领取奖励。")
+
+    @staticmethod
+    def dispatch_rate(r: DrawResult) -> float:
+        return min(0.95, 0.4 + (r.stats.get("体力", 0) + r.stats.get("速度", 0)) * 0.03)
+
+    def _event_line(self, r: DrawResult, success: bool) -> str:
+        key = "success" if success else "fail"
+        pool = (self.t.dispatch_events.get(r.personality or "", {}).get(key)
+                or self.t.dispatch_events.get("通用", {}).get(key)
+                or ["{name}完成了冒险。" if success else "{name}空手而归。"])
+        return self.rng.choice(pool).replace("{name}", r.variant)
+
+    def harvest(self, gid: str, uid: str) -> Reply:
+        busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
+        if not busy:
+            return msg("你没有正在冒险的惠惠。发送「惠惠派遣 #编号」派她们出发吧。")
+        now_ts = int(self.now().timestamp())
+        ready = [r for r in busy if r["dispatch_end"] <= now_ts]
+        if not ready:
+            soonest = min(r["dispatch_end"] for r in busy) - now_ts
+            return msg(f"还没有惠惠归来，最快的一只还要 {fmt_left(soonest)}。")
+        p = self.db.get_player(gid, uid, self.today())
+        crystals = draws = 0
+        events = []
+        for row in ready:
+            r: DrawResult = row["result"]
+            success = self.rng.random() < self.dispatch_rate(r)
+            gain = self.rng.randint(3, 8) + DISPATCH_BONUS[r.rarity] if success else 1
+            extra = 1 if success and self.rng.random() < 0.15 else 0
+            crystals += gain
+            draws += extra
+            events.append({"id": row["id"], "variant": r.variant, "success": success,
+                           "line": self._event_line(r, success), "gain": gain, "extra": extra})
+            self.db.update_megumi(row["id"], status="idle", dispatch_end=0)
+        self.db.update_player(
+            gid, uid, crystals=p["crystals"] + crystals, bonus_draws=p["bonus_draws"] + draws,
+            dispatch_done=p["dispatch_done"] + len(ready),
+        )
+        achs = self.check_achievements(gid, uid)
+        return Reply("harvest", {"events": events, "crystals": crystals, "draws": draws,
+                                 "still_out": len(busy) - len(ready), "achievements": achs})
+
+    # ---------- 对决 ----------
+
+    @staticmethod
+    def base_power(r: DrawResult) -> int:
+        return r.stat_total + DUEL_RARITY_POWER[r.rarity]
+
+    def _strongest(self, gid: str, uid: str) -> dict | None:
+        rows = self.db.list_user(gid, uid, limit=0, status="idle")
+        return max(rows, key=lambda x: (self.base_power(x["result"]), -x["id"]), default=None)
+
+    def duel(self, gid: str, uid: str, name: str, target: str, my_id: int | None = None) -> Reply:
+        if target == uid:
+            return msg("不能和自己对决。")
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        limit = self.cfg_int("duel_daily", 3)
+        if limit > 0 and p["duel_count"] >= limit:
+            return msg(f"今天的 {limit} 次对决已经用完了。")
+        if my_id is not None:
+            mine, err = self._own_idle(gid, uid, my_id, "出战")
+            if err:
+                return err
+        else:
+            mine = self._strongest(gid, uid)
+            if mine is None:
+                return msg("你没有能出战的惠惠（冒险中的不能出战）。")
+        theirs = self._strongest(gid, target)
+        target_name = self.db.player_name(gid, target)
+        if theirs is None:
+            return msg(f"{target_name} 还没有能出战的惠惠。")
+
+        a, b = mine["result"], theirs["result"]
+        sides = []
+        for me, other in ((a, b), (b, a)):
+            notes, power = [], self.base_power(me)
+            roll = self.rng.randint(0, 8)
+            power += roll
+            if me.personality and other.personality and me.personality in COUNTER_RING:
+                i = COUNTER_RING.index(me.personality)
+                if COUNTER_RING[(i + 1) % len(COUNTER_RING)] == other.personality:
+                    power += 4
+                    notes.append(f"性格克制（{me.personality} 克 {other.personality}）+4")
+            if me.burst and self.rng.random() < me.burst / 200:
+                power += 8
+                notes.append("爆裂暴击 +8")
+            sides.append({"power": power, "notes": notes})
+
+        win = self.cfg_int("duel_reward", 3)
+        if sides[0]["power"] == sides[1]["power"]:
+            winner = None
+            self.db.add_crystals(gid, uid, 1)
+            self.db.add_crystals(gid, target, 1)
+        elif sides[0]["power"] > sides[1]["power"]:
+            winner = "attacker"
+            self.db.add_crystals(gid, uid, win)
+            self.db.update_player(gid, uid, duel_wins=p["duel_wins"] + 1)
+        else:
+            winner = "defender"
+            self.db.add_crystals(gid, target, win)
+            tp = self.db.get_player(gid, target, today)
+            self.db.update_player(gid, target, duel_wins=tp["duel_wins"] + 1)
+        self.db.update_player(gid, uid, name=name, duel_count=p["duel_count"] + 1, duel_date=today)
+        achs = []
+        if winner == "attacker":
+            achs = self.check_achievements(gid, uid)
+        elif winner == "defender":
+            self.check_achievements(gid, target)
+        return Reply("duel", {
+            "attacker": dict(self._brief(mine), owner=name, **sides[0]),
+            "defender": dict(self._brief(theirs), owner=target_name, **sides[1]),
+            "winner": winner, "reward": win, "achievements": achs,
+        })
+
+    # ---------- 赠送 ----------
+
+    def gift(self, gid: str, uid: str, draw_id: int, target: str) -> Reply:
+        if target == uid:
+            return msg("不能送给自己。")
+        row, err = self._own_idle(gid, uid, draw_id, "赠送")
+        if err:
+            return err
+        r: DrawResult = row["result"]
+        self.db.update_megumi(draw_id, user_id=target)
+        self.db.add_dex(gid, target, r.variant)
+        self.db.update_player(gid, target)  # 确保对方有记录
+        self.check_achievements(gid, target)
+        return msg(f"你把 #{draw_id} {r.variant}（{r.rarity}）送给了 {self.db.player_name(gid, target)}。")
+
+    # ---------- 日报 ----------
+
+    def report(self, gid: str, day: str) -> Reply | None:
+        rows = self.db.day_draws(gid, day)
+        if not rows:
+            return None
+        per: dict[str, dict] = {}
+        for r in rows:
+            u = per.setdefault(r["user_id"], {"name": r["name"] or r["user_id"], "n": 0,
+                                              "SSS": 0, "SS": 0})
+            u["n"] += 1
+            if r["rarity"] in ("SS", "SSS"):
+                u[r["rarity"]] += 1
+        sss = [{"name": per[r["user_id"]]["name"], "variant": r["variant"]}
+               for r in rows if r["rarity"] == "SSS"]
+        lucky = max(per.values(), key=lambda u: (u["SSS"], u["SS"], -u["n"]))
+        unlucky_pool = [u for u in per.values() if u["n"] >= 3 and u["SSS"] == 0 and u["SS"] == 0]
+        unlucky = max(unlucky_pool, key=lambda u: u["n"], default=None)
+        return Reply("report", {
+            "day": day, "total": len(rows), "players": len(per), "sss": sss,
+            "lucky": lucky if lucky["SSS"] or lucky["SS"] else None, "unlucky": unlucky,
+        }, at=False)
+
+    # ---------- 管理 ----------
+
+    def grant(self, gid: str, uids: list[str], what: str, n: int) -> Reply:
+        for u in uids:
+            if what == "次数":
+                self.db.add_bonus_draws(gid, u, n)
+            else:
+                self.db.add_crystals(gid, u, n)
+        return msg(f"已给 {len(uids)} 人发放 {n} {'次额外冒险' if what == '次数' else '个结晶'}。", at=False)
+
+    def admin_delete(self, gid: str, draw_id: int) -> Reply:
+        row = self.db.get_megumi(gid, draw_id)
+        if row is None:
+            return msg(f"本群没有编号 #{draw_id} 的惠惠。", at=False)
+        self.db.delete_megumi(draw_id)
+        return msg(f"已删除 #{draw_id} {row['result'].variant}。", at=False)
+
+    def reset_today(self, gid: str, uids: list[str]) -> Reply:
+        for u in uids:
+            self.db.reset_today(gid, u)
+            self._last_draw.pop((gid, u), None)
+        return msg(f"已重置 {len(uids)} 人的今日次数。", at=False)

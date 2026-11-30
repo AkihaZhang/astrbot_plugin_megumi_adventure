@@ -1,0 +1,413 @@
+import asyncio
+import re
+import shutil
+from datetime import datetime, time as dtime, timedelta, timezone
+from pathlib import Path
+
+import astrbot.api.message_components as Comp
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.star import Context, Star, StarTools
+
+from .core import cards, render
+from .core.gacha import Templates
+from .core.service import MegumiService, Reply
+from .core.storage import Storage
+
+PLUGIN_NAME = "astrbot_plugin_megumi_adventure"
+TEMPLATES_PATH = Path(__file__).parent / "resources" / "templates.json"
+# aiocqhttp 会把 @别人 写成 " @昵称(QQ号) " 混进纯文本，解析参数前先去掉
+MENTION_RE = re.compile(r"@[^@\n]*?\(\d+\)")
+
+
+class MegumiAdventure(Star):
+    def __init__(self, context: Context, config: AstrBotConfig):
+        super().__init__(context)
+        self.config = config
+        self.templates = Templates.load(TEMPLATES_PATH)
+        data_dir = StarTools.get_data_dir(PLUGIN_NAME)
+        db_path = data_dir / "megumi.db"
+        self._import_legacy_db(db_path)
+        self.storage = Storage(db_path, tz=self._tz())
+        self.svc = MegumiService(self.storage, self.templates, self._cfg, self._now)
+        self._lock = asyncio.Lock()
+        self._report_task: asyncio.Task | None = None
+
+    async def initialize(self):
+        self._report_task = asyncio.create_task(self._report_loop())
+
+    async def terminate(self):
+        if self._report_task:
+            self._report_task.cancel()
+        self.storage.close()
+
+    # ---------- 工具 ----------
+
+    @staticmethod
+    def _import_legacy_db(db_path: Path) -> None:
+        """1.0 版插件名是 astrbot_plugin_huihui_adventure，第一次启动时把它的数据库复制过来。"""
+        legacy = db_path.parent.parent / "astrbot_plugin_huihui_adventure" / "huihui.db"
+        if not db_path.exists() and legacy.exists():
+            shutil.copy2(legacy, db_path)
+            logger.info(f"[惠惠] 已从旧版插件导入数据：{legacy}")
+
+    def _cfg(self, key: str, default):
+        value = self.config.get(key, default)
+        return default if value is None else value
+
+    def _tz(self):
+        name = str(self._cfg("timezone", "Asia/Shanghai") or "Asia/Shanghai")
+        try:
+            from zoneinfo import ZoneInfo
+
+            return ZoneInfo(name)
+        except Exception:
+            return timezone(timedelta(hours=8))  # 容器里缺时区数据时退回北京时间
+
+    def _now(self) -> datetime:
+        return datetime.now(self._tz())
+
+    def _whitelist(self) -> list[str]:
+        return [str(g).strip() for g in self._cfg("group_whitelist", []) if str(g).strip()]
+
+    def _gid(self, event: AstrMessageEvent) -> str | None:
+        """返回已启用的群号；私聊或不在白名单时返回 None。"""
+        gid = str(event.get_group_id() or "")
+        if gid and gid in self._whitelist():
+            return gid
+        return None
+
+    def _is_manager(self, event: AstrMessageEvent) -> bool:
+        if event.is_admin():
+            return True
+        if not self._cfg("allow_group_admin", True):
+            return False
+        raw = getattr(event.message_obj, "raw_message", None)
+        sender = raw.get("sender") if isinstance(raw, dict) else getattr(raw, "sender", None)
+        role = sender.get("role") if isinstance(sender, dict) else None
+        return role in ("owner", "admin")
+
+    @staticmethod
+    def _text(event: AstrMessageEvent) -> str:
+        return MENTION_RE.sub(" ", event.get_message_str()).strip()
+
+    @staticmethod
+    def _targets(event: AstrMessageEvent) -> list[str]:
+        out = []
+        for c in event.get_messages():
+            if isinstance(c, Comp.At):
+                qq = str(c.qq)
+                if qq not in ("all", str(event.get_self_id())) and qq not in out:
+                    out.append(qq)
+        return out
+
+    @staticmethod
+    def _num(text: str) -> int | None:
+        m = re.search(r"#?\s*(\d+)", text)
+        return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _who(event: AstrMessageEvent) -> tuple[str, str]:
+        uid = str(event.get_sender_id())
+        return uid, (event.get_sender_name() or uid)
+
+    async def _call(self, fn, *args) -> Reply:
+        async with self._lock:
+            return await asyncio.to_thread(fn, *args)
+
+    async def _render(self, reply: Reply, umo: str | None = None) -> list:
+        """Reply → 消息链组件。图片模式下渲染失败自动退回文字。"""
+        if str(self._cfg("render_mode", "image")) == "image":
+            built = cards.build(reply)
+            if built:
+                tmpl, data = built
+                try:
+                    url = await self.html_render(tmpl, data, options=cards.RENDER_OPTIONS, umo=umo)
+                    return [Comp.Image.fromURL(url)]
+                except Exception as e:
+                    logger.warning(f"[惠惠] 图片渲染失败，改用文字：{e}")
+        return [Comp.Plain(render.to_text(reply))]
+
+    async def _reply(self, event: AstrMessageEvent, reply: Reply):
+        chain = await self._render(reply, event.unified_msg_origin)
+        if reply.at:
+            first = chain[0]
+            if isinstance(first, Comp.Plain):
+                first.text = "\n" + first.text
+            chain.insert(0, Comp.At(qq=event.get_sender_id()))
+        return event.chain_result(chain)
+
+    def _touch(self, event: AstrMessageEvent, gid: str):
+        self.storage.touch_group(gid, event.unified_msg_origin)
+
+    # ---------- 玩家指令 ----------
+
+    @filter.regex(r"^惠惠大陆大冒险$")
+    async def adventure(self, event: AstrMessageEvent):
+        """抓一只惠惠"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, name = self._who(event)
+        reply = await self._call(self.svc.draw, gid, uid, name)
+        if reply.kind == "draw":
+            r = reply.data["result"]
+            logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.rarity} {r.variant}")
+        yield await self._reply(event, reply)
+
+    @filter.regex(r"^我的惠惠$")
+    async def my_megumi(self, event: AstrMessageEvent):
+        """查看收藏"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.collection, gid, uid, name))
+
+    @filter.regex(r"^惠惠图鉴$")
+    async def megumi_dex(self, event: AstrMessageEvent):
+        """已解锁的变体"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.dex, gid, uid, name))
+
+    @filter.regex(r"^惠惠排行$")
+    async def megumi_rank(self, event: AstrMessageEvent):
+        """本群排行"""
+        if not (gid := self._gid(event)):
+            return
+        yield await self._reply(event, await self._call(self.svc.ranking, gid))
+
+    @filter.regex(r"^惠惠详情\s*#?\s*\d+$")
+    async def megumi_detail(self, event: AstrMessageEvent):
+        """查看任意一只惠惠"""
+        if not (gid := self._gid(event)):
+            return
+        yield await self._reply(event, await self._call(self.svc.detail, gid, self._num(self._text(event)[4:])))
+
+    @filter.regex(r"^惠惠背包$")
+    async def megumi_bag(self, event: AstrMessageEvent):
+        """结晶、次数、心愿"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.bag, gid, uid, name))
+
+    @filter.regex(r"^惠惠兑换\s*\d*\s*次?$")
+    async def megumi_exchange(self, event: AstrMessageEvent):
+        """用结晶兑换额外冒险次数"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        n = self._num(self._text(event)[4:]) or 1
+        yield await self._reply(event, await self._call(self.svc.exchange, gid, uid, n))
+
+    @filter.regex(r"^惠惠许愿\s*\S+")
+    async def megumi_wish(self, event: AstrMessageEvent):
+        """许愿下一抽的变体"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.wish, gid, uid, self._text(event)[4:].strip()))
+
+    @filter.regex(r"^惠惠重铸\s*#?\s*\d+$")
+    async def megumi_reroll(self, event: AstrMessageEvent):
+        """重新随机属性"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.reroll, gid, uid, self._num(self._text(event)[4:])))
+
+    @filter.regex(r"^惠惠分解\s*#?\s*\d+\s*(确认)?$")
+    async def megumi_decompose(self, event: AstrMessageEvent):
+        """分解成结晶"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        text = self._text(event)[4:]
+        yield await self._reply(event, await self._call(
+            self.svc.decompose, gid, uid, self._num(text), "确认" in text))
+
+    @filter.regex(r"^惠惠派遣\s*#?\s*\d+$")
+    async def megumi_dispatch(self, event: AstrMessageEvent):
+        """派惠惠去冒险"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.dispatch, gid, uid, self._num(self._text(event)[4:])))
+
+    @filter.regex(r"^惠惠收获$")
+    async def megumi_harvest(self, event: AstrMessageEvent):
+        """领取冒险奖励"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.harvest, gid, uid))
+
+    @filter.regex(r"^惠惠对决")
+    async def megumi_duel(self, event: AstrMessageEvent):
+        """惠惠对决 @某人 [#编号]"""
+        if not (gid := self._gid(event)):
+            return
+        targets = self._targets(event)
+        if not targets:
+            yield event.plain_result("用法：惠惠对决 @某人，可以加 #编号 指定出战的惠惠")
+            return
+        uid, name = self._who(event)
+        my_id = self._num(self._text(event)[4:])
+        yield await self._reply(event, await self._call(self.svc.duel, gid, uid, name, targets[0], my_id))
+
+    @filter.regex(r"^惠惠赠送")
+    async def megumi_gift(self, event: AstrMessageEvent):
+        """惠惠赠送 #编号 @某人"""
+        if not (gid := self._gid(event)):
+            return
+        targets = self._targets(event)
+        draw_id = self._num(self._text(event)[4:])
+        if not targets or draw_id is None:
+            yield event.plain_result("用法：惠惠赠送 #编号 @某人")
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.gift, gid, uid, draw_id, targets[0]))
+
+    @filter.regex(r"^惠惠成就$")
+    async def megumi_achievements(self, event: AstrMessageEvent):
+        """成就列表"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.achievements, gid, uid, name))
+
+    @filter.regex(r"^惠惠称号")
+    async def megumi_title(self, event: AstrMessageEvent):
+        """佩戴称号"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.set_title, gid, uid, self._text(event)[4:]))
+
+    @filter.regex(r"^惠惠日报$")
+    async def megumi_report(self, event: AstrMessageEvent):
+        """昨日出货统计"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        day = (self._now().date() - timedelta(days=1)).isoformat()
+        reply = await self._call(self.svc.report, gid, day)
+        if reply is None:
+            yield event.plain_result("昨天本群没有人冒险。")
+            return
+        yield await self._reply(event, reply)
+
+    @filter.regex(r"^惠惠帮助$")
+    async def megumi_help(self, event: AstrMessageEvent):
+        """指令列表"""
+        if not self._gid(event):
+            return
+        yield event.plain_result(render.HELP)
+
+    # ---------- 管理指令 ----------
+
+    @filter.regex(r"^惠惠管理(\s+.*)?$")
+    async def megumi_admin(self, event: AstrMessageEvent):
+        """惠惠管理 开启|关闭|状态|发放次数|发放结晶|重置次数|删除"""
+        gid = str(event.get_group_id() or "")
+        if not gid:
+            return
+        enabled = gid in self._whitelist()
+        if not self._is_manager(event):
+            if enabled:
+                yield event.plain_result("只有管理员可以使用惠惠管理指令。")
+            return  # 未启用的群里对普通成员保持沉默
+
+        args = self._text(event).removeprefix("惠惠管理").split()
+        action = args[0] if args else "状态"
+        targets = self._targets(event)
+
+        if action == "开启":
+            if enabled:
+                yield event.plain_result("本群已经开启惠惠大陆大冒险。")
+                return
+            self.config["group_whitelist"] = [*self._whitelist(), gid]
+            self.config.save_config()
+            self._touch(event, gid)
+            yield event.plain_result("已开启！发送「惠惠大陆大冒险」开始抓惠惠，「惠惠帮助」查看指令。")
+        elif action == "关闭":
+            if not enabled:
+                yield event.plain_result("本群本来就没有开启。")
+                return
+            self.config["group_whitelist"] = [g for g in self._whitelist() if g != gid]
+            self.config.save_config()
+            yield event.plain_result("已关闭本群的惠惠大陆大冒险，数据会保留，重新开启后可以继续。")
+        elif action == "状态":
+            limit = int(self._cfg("daily_limit", 5))
+            pity = int(self._cfg("pity_threshold", 50))
+            yield event.plain_result(
+                f"本群状态：{'已开启' if enabled else '未开启'}\n"
+                f"每日次数：{limit if limit > 0 else '不限'} · 冷却 {self._cfg('cooldown_seconds', 10)} 秒\n"
+                f"保底：{f'{pity} 抽内必出 SSS' if pity > 0 else '关闭'}\n"
+                f"概率权重 A/S/SS/SSS：{self._cfg('rate_a', 60)}/{self._cfg('rate_s', 28)}/"
+                f"{self._cfg('rate_ss', 10)}/{self._cfg('rate_sss', 2)}\n"
+                f"出图模式：{'图片' if self._cfg('render_mode', 'image') == 'image' else '文字'} · "
+                f"日报：{self._cfg('daily_report_time', '09:00') if self._cfg('daily_report', True) else '关闭'}\n"
+                f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"
+            )
+        elif action in ("发放次数", "发放结晶"):
+            n = self._num(" ".join(args[1:]))
+            if not targets or not n:
+                yield event.plain_result(f"用法：惠惠管理 {action} 数量 @某人")
+                return
+            yield await self._reply(event, await self._call(self.svc.grant, gid, targets, action[2:], n))
+        elif action == "重置次数":
+            if not targets:
+                yield event.plain_result("用法：惠惠管理 重置次数 @某人")
+                return
+            yield await self._reply(event, await self._call(self.svc.reset_today, gid, targets))
+        elif action == "删除":
+            draw_id = self._num(" ".join(args[1:]))
+            if draw_id is None:
+                yield event.plain_result("用法：惠惠管理 删除 #编号")
+                return
+            yield await self._reply(event, await self._call(self.svc.admin_delete, gid, draw_id))
+        else:
+            yield event.plain_result(
+                "用法：惠惠管理 开启 | 关闭 | 状态 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
+
+    # ---------- 日报 ----------
+
+    def _report_time(self) -> dtime:
+        try:
+            h, m = str(self._cfg("daily_report_time", "09:00")).split(":")
+            return dtime(int(h), int(m))
+        except Exception:
+            return dtime(9, 0)
+
+    async def _report_loop(self):
+        while True:
+            try:
+                await asyncio.sleep(60)
+                if self._cfg("daily_report", True):
+                    await self._send_reports()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"[惠惠] 日报发送出错：{e}")
+
+    async def _send_reports(self):
+        now = self._now()
+        if now.time() < self._report_time():
+            return
+        today = now.date().isoformat()
+        yesterday = (now.date() - timedelta(days=1)).isoformat()
+        whitelist = set(self._whitelist())
+        for g in await asyncio.to_thread(self.storage.groups):
+            gid = g["group_id"]
+            if gid not in whitelist or not g["umo"] or g["last_report_date"] == today:
+                continue
+            await asyncio.to_thread(self.storage.set_report_date, gid, today)
+            reply = await self._call(self.svc.report, gid, yesterday)
+            if reply is None:
+                continue
+            chain = MessageChain(chain=await self._render(reply, g["umo"]))
+            await self.context.send_message(g["umo"], chain)
+            logger.info(f"[惠惠] 已向群 {gid} 发送 {yesterday} 日报")

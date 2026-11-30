@@ -1,0 +1,144 @@
+{
+  "group_whitelist": {
+    "type": "list",
+    "description": "启用的群号白名单",
+    "hint": "只有列表里的群会响应，其他群完全沉默。也可以由管理员在群里发送「惠惠管理 开启」自动加入。",
+    "default": []
+  },
+  "render_mode": {
+    "type": "string",
+    "description": "输出方式",
+    "hint": "图片模式使用 AstrBot 的文转图服务，渲染失败时自动改用文字。",
+    "default": "image",
+    "options": ["image", "text"],
+    "labels": ["图片卡片", "纯文字"]
+  },
+  "compact_a": {
+    "type": "bool",
+    "description": "A 级结果只回一行",
+    "hint": "A 级约占六成，开启后可以减少刷屏。",
+    "default": true
+  },
+  "daily_limit": {
+    "type": "int",
+    "description": "每人每日抽卡次数",
+    "hint": "按群分别计算，0 表示不限。用完后会自动使用兑换、派遣得到的额外次数。",
+    "default": 5
+  },
+  "cooldown_seconds": {
+    "type": "int",
+    "description": "两次抽卡的冷却秒数",
+    "hint": "0 表示不冷却。",
+    "default": 10
+  },
+  "group_rate_per_minute": {
+    "type": "int",
+    "description": "全群每分钟最多抽卡次数",
+    "hint": "防止大群集中刷屏，0 表示不限。",
+    "default": 20
+  },
+  "pity_threshold": {
+    "type": "int",
+    "description": "保底抽数",
+    "hint": "N 抽内必出一只 SSS，出了 SSS 后重新计数；0 关闭保底。",
+    "default": 50
+  },
+  "rate_a": {
+    "type": "float",
+    "description": "A 级权重",
+    "hint": "四档权重会自动换算成概率，不必加起来等于 100。",
+    "default": 60
+  },
+  "rate_s": {
+    "type": "float",
+    "description": "S 级权重",
+    "default": 28
+  },
+  "rate_ss": {
+    "type": "float",
+    "description": "SS 级权重",
+    "default": 10
+  },
+  "rate_sss": {
+    "type": "float",
+    "description": "SSS 级权重",
+    "default": 2
+  },
+  "hidden_rate": {
+    "type": "float",
+    "description": "隐藏款概率（%）",
+    "hint": "抽到隐藏款时必定是 SSS。",
+    "default": 0.3
+  },
+  "enable_festival": {
+    "type": "bool",
+    "description": "开启节日限定池",
+    "hint": "节日期间（圣诞、情人节、万圣节）按日期自动加入限定变体。",
+    "default": true
+  },
+  "festival_rate": {
+    "type": "int",
+    "description": "节日期间抽到限定变体的概率（%）",
+    "default": 20
+  },
+  "exchange_cost": {
+    "type": "int",
+    "description": "兑换 1 次额外冒险需要的结晶",
+    "default": 5
+  },
+  "exchange_daily_max": {
+    "type": "int",
+    "description": "每人每日最多兑换次数",
+    "hint": "0 表示不限。",
+    "default": 5
+  },
+  "wish_cost": {
+    "type": "int",
+    "description": "许愿需要的结晶",
+    "default": 20
+  },
+  "dispatch_hours": {
+    "type": "float",
+    "description": "派遣冒险时长（小时）",
+    "default": 4
+  },
+  "dispatch_max": {
+    "type": "int",
+    "description": "每人最多同时派遣几只",
+    "default": 2
+  },
+  "duel_daily": {
+    "type": "int",
+    "description": "每人每日主动对决次数",
+    "hint": "0 表示不限。",
+    "default": 3
+  },
+  "duel_reward": {
+    "type": "int",
+    "description": "对决胜利获得的结晶",
+    "default": 3
+  },
+  "daily_report": {
+    "type": "bool",
+    "description": "每天自动发送昨日日报",
+    "hint": "只发给白名单里、并且昨天有人抽过卡的群。",
+    "default": true
+  },
+  "daily_report_time": {
+    "type": "string",
+    "description": "日报发送时间",
+    "hint": "24 小时制，例如 09:00。",
+    "default": "09:00"
+  },
+  "allow_group_admin": {
+    "type": "bool",
+    "description": "允许群主和群管理员使用「惠惠管理」",
+    "hint": "关闭后只有 AstrBot 管理员可以使用。",
+    "default": true
+  },
+  "timezone": {
+    "type": "string",
+    "description": "每日次数重置和日报所用的时区",
+    "default": "Asia/Shanghai"
+  }
+}

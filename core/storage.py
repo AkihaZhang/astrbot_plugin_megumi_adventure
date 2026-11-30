@@ -1,0 +1,351 @@
+"""SQLite 存储。所有数据按 (group_id, user_id) 分开，群与群之间互不影响。
+
+方法都是同步的，插件里通过 asyncio.to_thread 调用，避免阻塞事件循环。
+旧版本（1.0）的数据库会在启动时自动补齐新字段。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .gacha import RARITY_RANK, DrawResult
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS megumi (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id    TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    variant     TEXT NOT NULL,
+    rarity      TEXT NOT NULL,
+    rarity_rank INTEGER NOT NULL,
+    data_json   TEXT NOT NULL,
+    created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_megumi_owner ON megumi (group_id, user_id);
+
+CREATE TABLE IF NOT EXISTS player (
+    group_id    TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    name        TEXT NOT NULL DEFAULT '',
+    pity        INTEGER NOT NULL DEFAULT 0,
+    today_count INTEGER NOT NULL DEFAULT 0,
+    last_date   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS dex (
+    group_id TEXT NOT NULL,
+    user_id  TEXT NOT NULL,
+    variant  TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id, variant)
+);
+
+CREATE TABLE IF NOT EXISTS achievement (
+    group_id    TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    unlocked_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, user_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS group_info (
+    group_id         TEXT PRIMARY KEY,
+    umo              TEXT NOT NULL DEFAULT '',
+    last_report_date TEXT NOT NULL DEFAULT ''
+);
+"""
+
+# 1.1 新增的字段：(表, 列, 定义)
+NEW_COLUMNS = [
+    ("megumi", "drawer_id", "TEXT NOT NULL DEFAULT ''"),  # 原始抽到的人（赠送后 user_id 会变）
+    ("megumi", "draw_date", "TEXT NOT NULL DEFAULT ''"),
+    ("megumi", "status", "TEXT NOT NULL DEFAULT 'idle'"),  # idle / dispatch
+    ("megumi", "dispatch_end", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "crystals", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "bonus_draws", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "wish", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "title", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "no_ss_streak", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "total_draws", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "duel_wins", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "duel_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "duel_date", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "exchange_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "exchange_date", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "dispatch_done", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+PLAYER_DEFAULTS = {
+    "name": "", "pity": 0, "today_count": 0, "last_date": "", "crystals": 0,
+    "bonus_draws": 0, "wish": "", "title": "", "no_ss_streak": 0, "total_draws": 0,
+    "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
+    "exchange_date": "", "dispatch_done": 0,
+}
+PLAYER_FIELDS = set(PLAYER_DEFAULTS)
+MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank"}
+
+
+class Storage:
+    def __init__(self, db_path: str | Path, tz=None) -> None:
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._rename_legacy()
+            self._conn.executescript(SCHEMA)
+            self._migrate(tz or timezone(timedelta(hours=8)))
+            self._conn.commit()
+
+    def _rename_legacy(self) -> None:
+        """1.0 版的表叫 huihui，改名为 megumi。"""
+        tables = {r[0] for r in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "huihui" in tables and "megumi" not in tables:
+            self._conn.execute("DROP INDEX IF EXISTS idx_huihui_owner")
+            self._conn.execute("ALTER TABLE huihui RENAME TO megumi")
+
+    def _migrate(self, tz) -> None:
+        for table, col, decl in NEW_COLUMNS:
+            cols = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        # 补齐旧数据
+        self._conn.execute("UPDATE megumi SET drawer_id=user_id WHERE drawer_id=''")
+        for row in self._conn.execute("SELECT id, created_at FROM megumi WHERE draw_date=''").fetchall():
+            d = datetime.fromtimestamp(row["created_at"], tz).date().isoformat()
+            self._conn.execute("UPDATE megumi SET draw_date=? WHERE id=?", (d, row["id"]))
+        self._conn.execute(
+            "INSERT OR IGNORE INTO dex (group_id, user_id, variant)"
+            " SELECT group_id, user_id, variant FROM megumi"
+        )
+        self._conn.execute(
+            "UPDATE player SET total_draws=(SELECT COUNT(*) FROM megumi h"
+            " WHERE h.group_id=player.group_id AND h.drawer_id=player.user_id)"
+            " WHERE total_draws=0"
+        )
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_megumi_day ON megumi (group_id, draw_date)")
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    # ---------- 玩家 ----------
+
+    def get_player(self, gid: str, uid: str, today: str) -> dict:
+        """返回玩家状态；按天计数的字段在跨天后视为 0。"""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM player WHERE group_id=? AND user_id=?", (gid, uid)
+            ).fetchone()
+        p = dict(PLAYER_DEFAULTS)
+        if row is not None:
+            p.update({k: row[k] for k in PLAYER_DEFAULTS})
+        if p["last_date"] != today:
+            p["today_count"] = 0
+        if p["duel_date"] != today:
+            p["duel_count"] = 0
+        if p["exchange_date"] != today:
+            p["exchange_count"] = 0
+        return p
+
+    def update_player(self, gid: str, uid: str, **fields) -> None:
+        bad = set(fields) - PLAYER_FIELDS
+        if bad:
+            raise ValueError(f"unknown player fields: {bad}")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO player (group_id, user_id) VALUES (?, ?)", (gid, uid)
+            )
+            if fields:
+                sets = ", ".join(f"{k}=?" for k in fields)
+                self._conn.execute(
+                    f"UPDATE player SET {sets} WHERE group_id=? AND user_id=?",
+                    (*fields.values(), gid, uid),
+                )
+
+    def add_crystals(self, gid: str, uid: str, n: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO player (group_id, user_id) VALUES (?, ?)", (gid, uid)
+            )
+            self._conn.execute(
+                "UPDATE player SET crystals=crystals+? WHERE group_id=? AND user_id=?", (n, gid, uid)
+            )
+
+    def add_bonus_draws(self, gid: str, uid: str, n: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO player (group_id, user_id) VALUES (?, ?)", (gid, uid)
+            )
+            self._conn.execute(
+                "UPDATE player SET bonus_draws=bonus_draws+? WHERE group_id=? AND user_id=?",
+                (n, gid, uid),
+            )
+
+    def reset_today(self, gid: str, uid: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE player SET today_count=0 WHERE group_id=? AND user_id=?", (gid, uid)
+            )
+            return cur.rowcount > 0
+
+    # ---------- 惠惠 ----------
+
+    def insert_megumi(self, gid: str, uid: str, result: DrawResult, today: str) -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT INTO megumi (group_id, user_id, drawer_id, variant, rarity, rarity_rank,"
+                " data_json, created_at, draw_date) VALUES (?,?,?,?,?,?,?,?,?)",
+                (gid, uid, uid, result.variant, result.rarity, RARITY_RANK[result.rarity],
+                 json.dumps(result.to_dict(), ensure_ascii=False), int(time.time()), today),
+            )
+            return int(cur.lastrowid)
+
+    @staticmethod
+    def _row(r) -> dict:
+        return {
+            "id": r["id"], "user_id": r["user_id"], "status": r["status"],
+            "dispatch_end": r["dispatch_end"],
+            "result": DrawResult.from_dict(json.loads(r["data_json"])),
+        }
+
+    def get_megumi(self, gid: str, draw_id: int) -> dict | None:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM megumi WHERE id=? AND group_id=?", (draw_id, gid)
+            ).fetchone()
+        return self._row(r) if r else None
+
+    def update_megumi(self, draw_id: int, result: DrawResult | None = None, **fields) -> None:
+        if result is not None:
+            fields["data_json"] = json.dumps(result.to_dict(), ensure_ascii=False)
+        bad = set(fields) - MEGUMI_FIELDS
+        if bad:
+            raise ValueError(f"unknown megumi fields: {bad}")
+        with self._lock, self._conn:
+            sets = ", ".join(f"{k}=?" for k in fields)
+            self._conn.execute(f"UPDATE megumi SET {sets} WHERE id=?", (*fields.values(), draw_id))
+
+    def delete_megumi(self, draw_id: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM megumi WHERE id=?", (draw_id,))
+
+    def list_user(self, gid: str, uid: str, limit: int = 10, status: str | None = None) -> list[dict]:
+        sql = "SELECT * FROM megumi WHERE group_id=? AND user_id=?"
+        args: list = [gid, uid]
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        sql += " ORDER BY rarity_rank DESC, id DESC"
+        if limit:
+            sql += " LIMIT ?"
+            args.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, args).fetchall()
+        return [self._row(r) for r in rows]
+
+    def count_by_rarity(self, gid: str, uid: str) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT rarity, COUNT(*) AS n FROM megumi WHERE group_id=? AND user_id=? GROUP BY rarity",
+                (gid, uid),
+            ).fetchall()
+        return {r["rarity"]: r["n"] for r in rows}
+
+    def sss_drawn_on(self, gid: str, uid: str, day: str) -> int:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND drawer_id=? AND draw_date=? AND rarity='SSS'",
+                (gid, uid, day),
+            ).fetchone()[0]
+
+    # ---------- 图鉴 ----------
+
+    def add_dex(self, gid: str, uid: str, variant: str) -> bool:
+        """记入图鉴，返回是否是第一次获得。"""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO dex (group_id, user_id, variant) VALUES (?,?,?)", (gid, uid, variant)
+            )
+            return cur.rowcount > 0
+
+    def dex(self, gid: str, uid: str) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT variant FROM dex WHERE group_id=? AND user_id=?", (gid, uid)
+            ).fetchall()
+        return {r["variant"] for r in rows}
+
+    # ---------- 成就 ----------
+
+    def achievements(self, gid: str, uid: str) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT key, unlocked_at FROM achievement WHERE group_id=? AND user_id=?", (gid, uid)
+            ).fetchall()
+        return {r["key"]: r["unlocked_at"] for r in rows}
+
+    def add_achievement(self, gid: str, uid: str, key: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO achievement (group_id, user_id, key, unlocked_at) VALUES (?,?,?,?)",
+                (gid, uid, key, int(time.time())),
+            )
+            return cur.rowcount > 0
+
+    # ---------- 排行与日报 ----------
+
+    def ranking(self, gid: str, limit: int = 10) -> list[dict]:
+        """本群排行：SSS 数量优先，其次图鉴种类数，再次持有总数。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT h.user_id, COALESCE(p.name, '') AS name, COALESCE(p.title, '') AS title,"
+                " SUM(h.rarity='SSS') AS sss,"
+                " (SELECT COUNT(*) FROM dex d WHERE d.group_id=h.group_id AND d.user_id=h.user_id) AS kinds,"
+                " COUNT(*) AS total"
+                " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.user_id"
+                " WHERE h.group_id=? GROUP BY h.user_id"
+                " ORDER BY sss DESC, kinds DESC, total DESC LIMIT ?",
+                (gid, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def day_draws(self, gid: str, day: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT h.drawer_id AS user_id, COALESCE(p.name, '') AS name, h.variant, h.rarity"
+                " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.drawer_id"
+                " WHERE h.group_id=? AND h.draw_date=? ORDER BY h.id",
+                (gid, day),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def player_name(self, gid: str, uid: str) -> str:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT name FROM player WHERE group_id=? AND user_id=?", (gid, uid)
+            ).fetchone()
+        return (r["name"] if r else "") or uid
+
+    # ---------- 群信息 ----------
+
+    def touch_group(self, gid: str, umo: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO group_info (group_id, umo) VALUES (?, ?)"
+                " ON CONFLICT(group_id) DO UPDATE SET umo=excluded.umo",
+                (gid, umo),
+            )
+
+    def groups(self) -> list[dict]:
+        with self._lock:
+            return [dict(r) for r in self._conn.execute("SELECT * FROM group_info").fetchall()]
+
+    def set_report_date(self, gid: str, day: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE group_info SET last_report_date=? WHERE group_id=?", (day, gid))
