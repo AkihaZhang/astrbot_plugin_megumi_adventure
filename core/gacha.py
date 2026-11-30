@@ -193,8 +193,9 @@ class GachaEngine:
 
     def roll_stats(self, rarity: str, variant: Variant) -> dict[str, int]:
         lo, hi = STAT_RANGE[rarity]
+        # 加成可以是负数（例如剑士智力 -1），结果限制在 1~10
         return {
-            name: min(STAT_MAX, self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0)))
+            name: max(1, min(STAT_MAX, self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0))))
             for name in STAT_NAMES
         }
 

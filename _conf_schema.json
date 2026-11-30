@@ -10,8 +10,14 @@
     "description": "输出方式",
     "hint": "图片模式使用 AstrBot 的文转图服务，渲染失败时自动改用文字。",
     "default": "image",
-    "options": ["image", "text"],
-    "labels": ["图片卡片", "纯文字"]
+    "options": [
+      "image",
+      "text"
+    ],
+    "labels": [
+      "图片卡片",
+      "纯文字"
+    ]
   },
   "compact_a": {
     "type": "bool",
@@ -117,6 +123,24 @@
     "type": "int",
     "description": "对决胜利获得的结晶",
     "default": 3
+  },
+  "duel_weak_ratio": {
+    "type": "float",
+    "description": "对决无奖励的战力比例",
+    "hint": "对手基础战力低于自己的这个比例时，赢了也不给结晶，防止拿小号刷。0 表示关闭。",
+    "default": 0.7
+  },
+  "gift_daily": {
+    "type": "int",
+    "description": "每人每日最多赠送次数",
+    "hint": "0 表示不限。",
+    "default": 3
+  },
+  "gift_lock_days": {
+    "type": "float",
+    "description": "收到赠送后多少天内不能分解",
+    "hint": "防止小号抽卡送给大号分解刷结晶。0 表示不限制。",
+    "default": 7
   },
   "daily_report": {
     "type": "bool",

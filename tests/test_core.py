@@ -67,8 +67,9 @@ class GachaTest(unittest.TestCase):
             eng = GachaEngine(T, weights=ONLY[rarity], pity_threshold=0, hidden_rate=0, rng=rng)
             for _ in range(300):
                 r = eng.draw(0, NORMAL_DAY)
-                for v in r.stats.values():
-                    self.assertGreaterEqual(v, STAT_RANGE[rarity][0])
+                bonus = T.find(r.variant).bonus
+                for k, v in r.stats.items():
+                    self.assertGreaterEqual(v, max(1, STAT_RANGE[rarity][0] + bonus.get(k, 0)))
                     self.assertLessEqual(v, 10)
                 self.assertEqual(r.personality is not None, rarity != "A")
                 self.assertEqual(r.affection is not None, rarity in ("SS", "SSS"))
@@ -96,6 +97,30 @@ class GachaTest(unittest.TestCase):
         self.assertIsNone(eng.pick_variant(NORMAL_DAY).festival)
         self.assertTrue(T.festivals[2].active(date(2026, 11, 1)))
         self.assertFalse(T.festivals[2].active(date(2026, 11, 3)))
+
+    def test_bonus_balance(self):
+        """加成规则：常驻和节日总和 +2，隐藏款 +4，单项 -2~+3，只能用五维名字。"""
+        for v in T.variants + T.all_festival_variants() + T.hidden:
+            self.assertEqual(sum(v.bonus.values()), 4 if v.hidden else 2, v.name)
+            for k, n in v.bonus.items():
+                self.assertIn(k, ("力量", "智力", "体力", "速度", "魅力"), v.name)
+                self.assertTrue(-2 <= n <= 3, f"{v.name} {k} {n}")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for v in T.variants + T.all_festival_variants():
+            self.assertIn(f"| {v.name}", readme, "README 属性表缺少变体")
+
+    def test_negative_bonus_clamped(self):
+        sword = T.find("剑士")
+        self.assertEqual(sword.bonus, {"力量": 2, "速度": 1, "智力": -1})
+        eng = GachaEngine(T, weights=ONLY["A"], pity_threshold=0, hidden_rate=0, rng=random.Random(9))
+        smart, strong = [], []
+        for _ in range(2000):
+            r = eng.draw(0, NORMAL_DAY, wish=sword)
+            self.assertGreaterEqual(min(r.stats.values()), 1)
+            smart.append(r.stats["智力"])
+            strong.append(r.stats["力量"])
+        self.assertIn(1, smart)  # A 级智力 1-1 仍是 1，不会变成 0
+        self.assertGreater(sum(strong) / len(strong), sum(smart) / len(smart) + 2.5)
 
     def test_burst_tier(self):
         self.assertEqual(burst_tier(1), "微弱")
@@ -220,19 +245,60 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("没有正在冒险", self.svc.harvest("g1", "u1").data["text"])
 
     def test_duel_and_gift(self):
-        self.cfg.update(duel_daily=2)
+        self.cfg.update(duel_daily=2, duel_weak_ratio=0)
         self.assertIn("没有能出战", self.svc.duel("g1", "u1", "a", "u2").data["text"])
-        self.draw("u1"), self.draw("u2")
+        self.draw("u1"), self.draw("u2"), self.draw("u3")
         self.assertIn("不能和自己", self.svc.duel("g1", "u1", "a", "u1").data["text"])
-        for _ in range(2):
+        r = self.svc.duel("g1", "u1", "a", "u2")
+        self.assertEqual(r.kind, "duel")
+        self.assertEqual(r.mention, ["u2"])  # 结果会 @ 被挑战的人
+        self.assertIn(r.data["winner"], ("attacker", "defender", None))
+        self.assertIn("挑战过", self.svc.duel("g1", "u1", "a", "u2").data["text"])  # 同一对手每天一次
+        self.assertEqual(self.svc.duel("g1", "u1", "a", "u3").kind, "duel")
+        self.assertIn("用完", self.svc.duel("g1", "u1", "a", "u4").data["text"])
+        self.clock.advance(86400)
+        self.assertEqual(self.svc.duel("g1", "u1", "a", "u2").kind, "duel")  # 第二天可以再挑战
+
+    def test_duel_bully_no_reward(self):
+        self.cfg.update(daily_limit=0, rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
+        self.draw("u1")  # 大号 SSS
+        self.cfg.update(rate_a=1, rate_sss=0, pity_threshold=0)
+        self.draw("u2")  # 小号 A
+        self.cfg.update(duel_daily=0)
+        # 同一对手每天只能一次，用不同日期反复挑战同一个小号
+        wins = 0
+        for _ in range(20):
+            before = self.player("u1")["crystals"]
             r = self.svc.duel("g1", "u1", "a", "u2")
-            self.assertEqual(r.kind, "duel")
-            self.assertIn(r.data["winner"], ("attacker", "defender", None))
-        self.assertIn("用完", self.svc.duel("g1", "u1", "a", "u2").data["text"])
-        mine = self.db.list_user("g1", "u1")[0]["id"]
-        self.assertIn("送给了", self.svc.gift("g1", "u1", mine, "u3").data["text"])
-        self.assertEqual(self.db.get_megumi("g1", mine)["user_id"], "u3")
-        self.assertIn("没有编号", self.svc.gift("g1", "u1", mine, "u3").data["text"])
+            if r.data.get("winner") == "attacker":
+                wins += 1
+                self.assertTrue(r.data["bully"])
+                self.assertEqual(self.player("u1")["crystals"], before)
+                self.assertIn("没有结晶奖励", render.to_text(r))
+            self.clock.advance(86400)
+        self.assertGreater(wins, 0)
+        self.assertEqual(self.player("u1")["duel_wins"], 0)  # 碾压局不计胜场
+
+    def test_gift_limit_and_decompose_lock(self):
+        self.cfg.update(daily_limit=0, gift_daily=3, gift_lock_days=7)
+        ids = [self.draw("u1").data["id"] for _ in range(4)]
+        for i in ids[:3]:
+            r = self.svc.gift("g1", "u1", i, "u2")
+            self.assertIn("送给了", r.data["text"])
+            self.assertEqual(r.mention, ["u2"])
+        self.assertIn("最多赠送", self.svc.gift("g1", "u1", ids[3], "u2").data["text"])
+        self.assertIn("才能分解", self.svc.decompose("g1", "u2", ids[0], True).data["text"])
+        self.clock.advance(7 * 86400 + 1)
+        self.assertIn("化作了", self.svc.decompose("g1", "u2", ids[0], True).data["text"])
+        self.assertIn("送给了", self.svc.gift("g1", "u1", ids[3], "u2").data["text"])  # 跨天重置
+        own = self.draw("u2").data["id"]
+        self.assertIn("化作了", self.svc.decompose("g1", "u2", own, True).data["text"])  # 自己抽的不受限
+
+    def test_newbie_tip(self):
+        d = self.draw().data
+        self.assertTrue(d["tip"])
+        self.assertIn("惠惠帮助", render.to_text(Reply("draw", d)))
+        self.assertEqual(self.draw().data["tip"], "")
 
     def test_achievements_and_title(self):
         d = self.draw().data

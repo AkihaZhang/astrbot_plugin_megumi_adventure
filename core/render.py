@@ -62,7 +62,10 @@ def draw_extras(d: dict) -> list[str]:
         out.append("📖 新图鉴！")
     elif d.get("gain"):
         out.append(f"已经有她了，转化为 {d['gain']} 个爆裂结晶")
-    return out + _ach_lines(d.get("achievements"))
+    out += _ach_lines(d.get("achievements"))
+    if d.get("tip"):
+        out.append("💡 " + d["tip"])
+    return out
 
 
 def _draw(d: dict) -> str:
@@ -187,7 +190,10 @@ def _duel(d: dict) -> str:
         out.append("势均力敌，平局！双方各得 1 个结晶。")
     else:
         w = a if d["winner"] == "attacker" else b
-        out.append(f"{w['owner']} 的{w['variant']}获胜！获得 {d['reward']} 个结晶。")
+        if d.get("bully"):
+            out.append(f"{w['owner']} 的{w['variant']}获胜！不过对手实力差距太大，这次没有结晶奖励。")
+        else:
+            out.append(f"{w['owner']} 的{w['variant']}获胜！获得 {d['reward']} 个结晶。")
     out += _ach_lines(d.get("achievements"))
     return "\n".join(out)
 

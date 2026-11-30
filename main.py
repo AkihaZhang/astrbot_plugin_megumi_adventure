@@ -130,11 +130,13 @@ class MegumiAdventure(Star):
 
     async def _reply(self, event: AstrMessageEvent, reply: Reply):
         chain = await self._render(reply, event.unified_msg_origin)
-        if reply.at:
+        ats = [str(event.get_sender_id())] if reply.at else []
+        ats += [u for u in reply.mention if u not in ats]
+        if ats:
             first = chain[0]
             if isinstance(first, Comp.Plain):
                 first.text = "\n" + first.text
-            chain.insert(0, Comp.At(qq=event.get_sender_id()))
+            chain[:0] = [Comp.At(qq=u) for u in ats]
         return event.chain_result(chain)
 
     def _touch(self, event: AstrMessageEvent, gid: str):

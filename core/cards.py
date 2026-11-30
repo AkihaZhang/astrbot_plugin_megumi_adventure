@@ -229,7 +229,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
                 return None
             data = _megumi_data(d["result"])
             data.update(kicker="你从惠惠大陆抓到了", foot=draw_footer(d), owner=d["owner"],
-                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("⭐", "★")
+                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
             return MEGUMI_TMPL, data
         case "detail":

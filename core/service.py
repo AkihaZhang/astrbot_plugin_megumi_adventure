@@ -57,6 +57,7 @@ class Reply:
     kind: str  # msg / draw / detail / collection / dex / ranking / bag / achievements / harvest / duel / report / help
     data: dict = field(default_factory=dict)
     at: bool = True  # 是否 @ 发送者
+    mention: list[str] = field(default_factory=list)  # 额外要 @ 的人（例如被挑战者）
 
 
 def msg(text: str, at: bool = True) -> Reply:
@@ -180,13 +181,14 @@ class MegumiService:
         self._last_draw[(gid, uid)] = now_m
         achs = self.check_achievements(gid, uid, result)
         pity_threshold = self.cfg_int("pity_threshold", 50)
-        compact = bool(self._cfg("compact_a", True)) and result.rarity == "A" and not achs
+        tip = "新人提示：发送「惠惠帮助」查看结晶、派遣、对决等玩法" if p["total_draws"] == 0 else ""
+        compact = bool(self._cfg("compact_a", True)) and result.rarity == "A" and not achs and not tip
         return Reply("draw", {
             "id": draw_id, "result": result, "owner": name, "title": p["title"],
             "remaining": daily - new_count if daily > 0 else None,
             "bonus_left": bonus_left, "used_bonus": use_bonus,
             "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
-            "first": first, "gain": gain, "achievements": achs, "compact": compact,
+            "first": first, "gain": gain, "achievements": achs, "compact": compact, "tip": tip,
         })
 
     # ---------- 成就 ----------
@@ -338,6 +340,11 @@ class MegumiService:
         if err:
             return err
         r: DrawResult = row["result"]
+        lock = self.cfg_float("gift_lock_days", 7) * 86400
+        left = int(row.get("gifted_at", 0) + lock - self.now().timestamp())
+        if row.get("gifted_at") and left > 0:
+            return msg(f"#{draw_id} 是别人送你的惠惠，收到后要过 {self.cfg_float('gift_lock_days', 7):g} 天才能分解"
+                       f"（还剩 {fmt_left(left)}）。")
         value = CRYSTAL_VALUE[r.rarity]
         if r.rank >= RARITY_RANK["SS"] and not confirmed:
             return msg(f"#{draw_id} 是 {r.rarity} 级的{r.variant}，分解后无法恢复，只能得到 {value} 个结晶。\n"
@@ -477,6 +484,8 @@ class MegumiService:
         limit = self.cfg_int("duel_daily", 3)
         if limit > 0 and p["duel_count"] >= limit:
             return msg(f"今天的 {limit} 次对决已经用完了。")
+        if self.db.dueled_today(gid, uid, target, today):
+            return msg(f"今天已经挑战过 {self.db.player_name(gid, target)} 了，换个对手吧。")
         if my_id is not None:
             mine, err = self._own_idle(gid, uid, my_id, "出战")
             if err:
@@ -507,20 +516,28 @@ class MegumiService:
             sides.append({"power": power, "notes": notes})
 
         win = self.cfg_int("duel_reward", 3)
+        # 对手基础战力不到自己的 70% 时，赢了也没有奖励（防止拿小号刷结晶）
+        bully = self.base_power(b) < self.base_power(a) * self.cfg_float("duel_weak_ratio", 0.7)
+        if sides[0]["power"] > sides[1]["power"] and bully:
+            win_attacker = 0
+        else:
+            win_attacker = win
         if sides[0]["power"] == sides[1]["power"]:
             winner = None
             self.db.add_crystals(gid, uid, 1)
             self.db.add_crystals(gid, target, 1)
         elif sides[0]["power"] > sides[1]["power"]:
             winner = "attacker"
-            self.db.add_crystals(gid, uid, win)
-            self.db.update_player(gid, uid, duel_wins=p["duel_wins"] + 1)
+            if win_attacker:  # 碾压弱小的胜利不给结晶，也不计入「决斗者」成就的胜场
+                self.db.add_crystals(gid, uid, win_attacker)
+                self.db.update_player(gid, uid, duel_wins=p["duel_wins"] + 1)
         else:
             winner = "defender"
             self.db.add_crystals(gid, target, win)
             tp = self.db.get_player(gid, target, today)
             self.db.update_player(gid, target, duel_wins=tp["duel_wins"] + 1)
         self.db.update_player(gid, uid, name=name, duel_count=p["duel_count"] + 1, duel_date=today)
+        self.db.log_duel(gid, uid, target, today)
         achs = []
         if winner == "attacker":
             achs = self.check_achievements(gid, uid)
@@ -529,23 +546,33 @@ class MegumiService:
         return Reply("duel", {
             "attacker": dict(self._brief(mine), owner=name, **sides[0]),
             "defender": dict(self._brief(theirs), owner=target_name, **sides[1]),
-            "winner": winner, "reward": win, "achievements": achs,
-        })
+            "winner": winner, "reward": win_attacker if winner == "attacker" else win,
+            "bully": bully and winner == "attacker", "achievements": achs,
+        }, mention=[target])
 
     # ---------- 赠送 ----------
 
     def gift(self, gid: str, uid: str, draw_id: int, target: str) -> Reply:
         if target == uid:
             return msg("不能送给自己。")
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        limit = self.cfg_int("gift_daily", 3)
+        if limit > 0 and p["gift_count"] >= limit:
+            return msg(f"每天最多赠送 {limit} 次，明天再送吧。")
         row, err = self._own_idle(gid, uid, draw_id, "赠送")
         if err:
             return err
         r: DrawResult = row["result"]
-        self.db.update_megumi(draw_id, user_id=target)
+        self.db.update_megumi(draw_id, user_id=target, gifted_at=int(self.now().timestamp()))
+        self.db.update_player(gid, uid, gift_count=p["gift_count"] + 1, gift_date=today)
         self.db.add_dex(gid, target, r.variant)
         self.db.update_player(gid, target)  # 确保对方有记录
         self.check_achievements(gid, target)
-        return msg(f"你把 #{draw_id} {r.variant}（{r.rarity}）送给了 {self.db.player_name(gid, target)}。")
+        reply = msg(f"你把 #{draw_id} {r.variant}（{r.rarity}）送给了 {self.db.player_name(gid, target)}。"
+                    f"收到的惠惠 {self.cfg_float('gift_lock_days', 7):g} 天内不能分解。")
+        reply.mention = [target]
+        return reply
 
     # ---------- 日报 ----------
 

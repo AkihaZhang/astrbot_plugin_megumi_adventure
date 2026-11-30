@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS achievement (
     PRIMARY KEY (group_id, user_id, key)
 );
 
+CREATE TABLE IF NOT EXISTS duel_log (
+    group_id TEXT NOT NULL,
+    attacker TEXT NOT NULL,
+    defender TEXT NOT NULL,
+    day      TEXT NOT NULL,
+    PRIMARY KEY (group_id, attacker, defender, day)
+);
+
 CREATE TABLE IF NOT EXISTS group_info (
     group_id         TEXT PRIMARY KEY,
     umo              TEXT NOT NULL DEFAULT '',
@@ -66,6 +74,7 @@ NEW_COLUMNS = [
     ("megumi", "draw_date", "TEXT NOT NULL DEFAULT ''"),
     ("megumi", "status", "TEXT NOT NULL DEFAULT 'idle'"),  # idle / dispatch
     ("megumi", "dispatch_end", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "gifted_at", "INTEGER NOT NULL DEFAULT 0"),  # 1.2：收到赠送的时间，用于分解冷却
     ("player", "crystals", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "bonus_draws", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "wish", "TEXT NOT NULL DEFAULT ''"),
@@ -78,16 +87,19 @@ NEW_COLUMNS = [
     ("player", "exchange_count", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "exchange_date", "TEXT NOT NULL DEFAULT ''"),
     ("player", "dispatch_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "gift_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "gift_date", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 PLAYER_DEFAULTS = {
     "name": "", "pity": 0, "today_count": 0, "last_date": "", "crystals": 0,
     "bonus_draws": 0, "wish": "", "title": "", "no_ss_streak": 0, "total_draws": 0,
     "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
-    "exchange_date": "", "dispatch_done": 0,
+    "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
-MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank"}
+MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
+                 "gifted_at"}
 
 
 class Storage:
@@ -151,6 +163,8 @@ class Storage:
             p["duel_count"] = 0
         if p["exchange_date"] != today:
             p["exchange_count"] = 0
+        if p["gift_date"] != today:
+            p["gift_count"] = 0
         return p
 
     def update_player(self, gid: str, uid: str, **fields) -> None:
@@ -210,7 +224,7 @@ class Storage:
     def _row(r) -> dict:
         return {
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
-            "dispatch_end": r["dispatch_end"],
+            "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "result": DrawResult.from_dict(json.loads(r["data_json"])),
         }
 
@@ -297,6 +311,24 @@ class Storage:
                 (gid, uid, key, int(time.time())),
             )
             return cur.rowcount > 0
+
+    # ---------- 对决记录 ----------
+
+    def dueled_today(self, gid: str, attacker: str, defender: str, day: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM duel_log WHERE group_id=? AND attacker=? AND defender=? AND day=?",
+                (gid, attacker, defender, day),
+            ).fetchone() is not None
+
+    def log_duel(self, gid: str, attacker: str, defender: str, day: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO duel_log (group_id, attacker, defender, day) VALUES (?,?,?,?)",
+                (gid, attacker, defender, day),
+            )
+            # 只保留最近的记录，避免无限增长
+            self._conn.execute("DELETE FROM duel_log WHERE group_id=? AND day<>?", (gid, day))
 
     # ---------- 排行与日报 ----------
 

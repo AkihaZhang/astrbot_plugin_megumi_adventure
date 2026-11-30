@@ -1,0 +1,55 @@
+name: 发布
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 单元测试
+        run: python -m unittest discover -s tests
+      - name: 检查版本号与标签一致
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(sed -n 's/^version: *//p' metadata.yaml)"
+          if [ "$tag" != "$ver" ]; then
+            echo "metadata.yaml 的版本 $ver 和标签 $GITHUB_REF_NAME 不一致" >&2
+            exit 1
+          fi
+      - name: 打包
+        run: |
+          name="astrbot_plugin_megumi_adventure"
+          git archive --format=zip --prefix="$name/" -o "$name-$GITHUB_REF_NAME.zip" HEAD
+          echo "ZIP=$name-$GITHUB_REF_NAME.zip" >> "$GITHUB_ENV"
+      - name: 提取更新日志
+        run: |
+          awk -v tag="## $GITHUB_REF_NAME" '
+            $0 == tag { found = 1; next }
+            found && /^## v/ { exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "### 安装"
+            echo "- 从链接安装：AstrBot WebUI → 插件管理 → 安装插件 → 从链接安装，填入本仓库地址。"
+            echo "- 从文件安装：下载下方的 \`$ZIP\`，在「从文件安装」里上传。"
+          } >> notes.md
+          cat notes.md
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ZIP" --title "$GITHUB_REF_NAME 惠惠大陆大冒险" --notes-file notes.md
+          fi
