@@ -61,9 +61,14 @@ class Region:
     success: list[str] = field(default_factory=list)
     fail: list[str] = field(default_factory=list)
 
+    @staticmethod
+    def _norm(text: str) -> str:
+        """去掉「惠惠大陆」「惠惠」前缀后比较，所以「魔法区」「惠惠大陆魔法区」都能匹配。"""
+        return text.strip().removeprefix("惠惠大陆").removeprefix("惠惠")
+
     def matches(self, text: str) -> bool:
-        text = text.strip().removeprefix("惠惠大陆")
-        return text in (self.name, self.key, *self.aliases)
+        t = self._norm(text)
+        return bool(t) and (text.strip() == self.key or t in {self._norm(x) for x in (self.name, *self.aliases)})
 
 
 @dataclass

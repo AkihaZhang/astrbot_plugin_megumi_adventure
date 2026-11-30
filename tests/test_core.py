@@ -5,6 +5,7 @@
 
 import json
 import random
+import re
 import sqlite3
 import sys
 import tempfile
@@ -312,7 +313,17 @@ class ServiceTest(unittest.TestCase):
             self.assertIsNotNone(T.region(v.region), f"{v.name} 的故乡 {v.region} 不存在")
         self.assertEqual(T.region("惠惠大陆魔法区").key, "magic")
         self.assertEqual(T.region("龙巢").key, "dragon")
-        self.assertTrue(all(v.region == "极点" for v in T.hidden))
+        self.assertTrue(all(v.region == "惠惠极点" for v in T.hidden))
+        self.assertEqual(T.region("惠惠魔法区").key, "magic")
+        self.assertIsNone(T.region("惠惠"))
+        short = ["门户区", "核心区", "魔法区", "现代区", "海湾", "灯塔岬", "聚辱山脉", "落星坡", "心之泉",
+                 "霜冻领域", "月牙谷", "爆裂荒原", "龙巢", "极点"]
+        for r in T.regions:
+            self.assertIn("惠惠", r.name, "地名必须带有惠惠")
+            for line in r.success + r.fail:  # 台词里出现的地名也要是带惠惠的全名
+                for sname in short:
+                    for m in re.finditer(sname, line):
+                        self.assertIn("惠惠", line[max(0, m.start() - 6):m.start()], f"{r.name}: {line}")
 
     def _force_dispatch_success(self):
         self.svc.dispatch_rate = lambda r, region=None: 1.0
@@ -322,29 +333,29 @@ class ServiceTest(unittest.TestCase):
         a = self.draw().data["id"]
         self.assertIn("没有「火星」", self.svc.dispatch("g1", "u1", a, "火星").data["text"])
         self.assertIn("还没解锁", self.svc.dispatch("g1", "u1", a, "魔法区").data["text"])
-        self.assertIn("【核心区】", self.svc.dispatch("g1", "u1", a, "惠惠大陆核心区").data["text"])
-        self.assertIn("核心区 · 冒险中", render.to_text(self.svc.collection("g1", "u1", "x")))
+        self.assertIn("【惠惠大陆核心区】", self.svc.dispatch("g1", "u1", a, "核心区").data["text"])
+        self.assertIn("惠惠大陆核心区 · 冒险中", render.to_text(self.svc.collection("g1", "u1", "x")))
         self.db.update_player("g1", "u1", dispatch_success=2)
         self._force_dispatch_success()
         self.clock.advance(3601)
         h = self.svc.harvest("g1", "u1")
-        self.assertEqual(h.data["events"][0]["region"], "核心区")
+        self.assertEqual(h.data["events"][0]["region"], "惠惠大陆核心区")
         self.assertEqual(self.player()["dispatch_success"], 3)
-        self.assertEqual(set(h.data["unlocked"]), {"魔法区", "现代区"})
+        self.assertEqual(set(h.data["unlocked"]), {"惠惠大陆魔法区", "惠惠大陆现代区"})
         self.assertIn("新区域解锁", render.to_text(h))
-        self.assertIn("【魔法区】", self.svc.dispatch("g1", "u1", a, "魔法区").data["text"])
+        self.assertIn("【惠惠大陆魔法区】", self.svc.dispatch("g1", "u1", a, "魔法区").data["text"])
 
     def test_default_region_is_home_when_unlocked(self):
         self.cfg.update(daily_limit=0, dispatch_max=5)
         self.db.add_crystals("g1", "u1", 100)
         self.svc.wish("g1", "u1", "魔女")
         a = self.draw().data["id"]  # 魔女，故乡魔法区（未解锁）
-        self.assertIn("【北部门户区】", self.svc.dispatch("g1", "u1", a).data["text"])
+        self.assertIn("【惠惠大陆北部门户区】", self.svc.dispatch("g1", "u1", a).data["text"])
         b = self.draw().data["id"]
         self.db.update_megumi(a, status="idle", dispatch_end=0)
         self.db.update_player("g1", "u1", dispatch_success=3)
         r = self.svc.dispatch("g1", "u1", a).data["text"]
-        self.assertIn("【魔法区】", r)
+        self.assertIn("【惠惠大陆魔法区】", r)
         self.assertIn("回到故乡", r)
 
     def test_pole_finds_hidden(self):
@@ -352,7 +363,7 @@ class ServiceTest(unittest.TestCase):
         a = self.draw().data["id"]
         self.db.update_player("g1", "u1", dispatch_success=30)
         self._force_dispatch_success()
-        self.assertIn("【极点】", self.svc.dispatch("g1", "u1", a, "极点").data["text"])
+        self.assertIn("【惠惠极点】", self.svc.dispatch("g1", "u1", a, "极点").data["text"])
         self.clock.advance(3601)
         h = self.svc.harvest("g1", "u1")
         self.assertEqual(len(h.data["finds"]), 1)
@@ -367,7 +378,7 @@ class ServiceTest(unittest.TestCase):
         a = self.draw().data["id"]
         self.db.update_megumi(a, status="dispatch", dispatch_end=1, dispatch_region="")
         h = self.svc.harvest("g1", "u1")
-        self.assertEqual(h.data["events"][0]["region"], "北部门户区")
+        self.assertEqual(h.data["events"][0]["region"], "惠惠大陆北部门户区")
 
     def test_map_and_dex_groups(self):
         self.draw()
