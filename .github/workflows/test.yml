@@ -20,5 +20,7 @@ jobs:
         run: |
           python -m json.tool _conf_schema.json > /dev/null
           python -m json.tool resources/templates.json > /dev/null
+      - name: 安装 Pillow（地图本地出图用）
+        run: pip install pillow
       - name: 单元测试
         run: python -m unittest discover -s tests -v

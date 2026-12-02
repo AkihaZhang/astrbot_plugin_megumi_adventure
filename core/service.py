@@ -432,6 +432,20 @@ class MegumiService:
             return home
         return unlocked[0]
 
+    def dispatch_usage(self, gid: str, uid: str) -> Reply:
+        """「惠惠派遣」没带编号时：提示用法，并列出可以派出去的惠惠。"""
+        p = self.db.get_player(gid, uid, self.today())
+        idle = self.db.list_user(gid, uid, limit=5, status="idle")
+        opened = "、".join(r.name.removeprefix("惠惠大陆").removeprefix("惠惠")
+                          for r in self.t.unlocked_regions(p["dispatch_success"]))
+        lines = ["用法：惠惠派遣 #编号 区域，例如「惠惠派遣 #12 核心区」（不写区域就去她的故乡）"]
+        if idle:
+            lines.append("可以派遣的惠惠：" + "  ".join(f"#{x['id']} {x['result'].variant}" for x in idle))
+        else:
+            lines.append("你现在没有空闲的惠惠，先发送「惠惠大陆大冒险」抓一只吧。")
+        lines.append(f"已开放的区域：{opened}")
+        return msg("\n".join(lines))
+
     def dispatch(self, gid: str, uid: str, draw_id: int, region_text: str = "") -> Reply:
         row, err = self._own_idle(gid, uid, draw_id, "再次派遣")
         if err:

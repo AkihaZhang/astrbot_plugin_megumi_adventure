@@ -396,6 +396,38 @@ class ServiceTest(unittest.TestCase):
         self.assertTrue(d["region"])
         self.assertIn(f"在【{d['region']}】", render.to_text(Reply("draw", d)))
 
+    def test_dispatch_usage(self):
+        r = self.svc.dispatch_usage("g1", "u1")
+        self.assertIn("用法", r.data["text"])
+        self.assertIn("没有空闲", r.data["text"])
+        d = self.draw().data
+        r = self.svc.dispatch_usage("g1", "u1")
+        self.assertIn(f"#{d['id']}", r.data["text"])
+        self.assertIn("核心区", r.data["text"])
+
+    def test_map_image_local(self):
+        try:
+            from core import mapimg
+        except ImportError:
+            self.skipTest("没有 Pillow")
+        self.draw()
+        data = self.svc.world_map("g1", "u1", "x").data
+        out = Path(self.tmp.name) / "map.png"
+        path, named = mapimg.render(data, out)
+        self.assertTrue(path.exists() and path.stat().st_size > 10_000)
+        self.assertIn("已探索 2/14", mapimg.legend(data, named))
+        # 没有中文字体时：编号圆点 + 文字图例
+        orig = mapimg.find_cjk_font
+        mapimg.find_cjk_font = lambda *a, **k: None
+        try:
+            path, named = mapimg.render(data, out)
+            self.assertFalse(named)
+            legend = mapimg.legend(data, named)
+            self.assertIn("1. ✅", legend)
+            self.assertIn("14. 🔒30 惠惠极点", legend)
+        finally:
+            mapimg.find_cjk_font = orig
+
     def test_achievements_and_title(self):
         d = self.draw().data
         self.assertIn("初入大陆", [a["name"] for a in d["achievements"]])

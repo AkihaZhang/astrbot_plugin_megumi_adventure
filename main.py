@@ -26,6 +26,7 @@ class MegumiAdventure(Star):
         self.config = config
         self.templates = Templates.load(TEMPLATES_PATH)
         data_dir = StarTools.get_data_dir(PLUGIN_NAME)
+        self.data_dir = data_dir
         db_path = data_dir / "megumi.db"
         self._import_legacy_db(db_path)
         self.storage = Storage(db_path, tz=self._tz())
@@ -139,6 +140,9 @@ class MegumiAdventure(Star):
             chain[:0] = [Comp.At(qq=u) for u in ats]
         return event.chain_result(chain)
 
+    def _usage(self, event: AstrMessageEvent, text: str):
+        return event.chain_result([Comp.At(qq=event.get_sender_id()), Comp.Plain("\n" + text)])
+
     def _touch(self, event: AstrMessageEvent, gid: str):
         self.storage.touch_group(gid, event.unified_msg_origin)
 
@@ -180,12 +184,16 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, await self._call(self.svc.ranking, gid))
 
-    @filter.regex(r"^惠惠详情\s*#?\s*\d+$")
+    @filter.regex(r"^惠惠详情")
     async def megumi_detail(self, event: AstrMessageEvent):
         """查看任意一只惠惠"""
         if not (gid := self._gid(event)):
             return
-        yield await self._reply(event, await self._call(self.svc.detail, gid, self._num(self._text(event)[4:])))
+        draw_id = self._num(self._text(event)[4:])
+        if draw_id is None:
+            yield self._usage(event, "用法：惠惠详情 #编号（编号在「我的惠惠」里看）")
+            return
+        yield await self._reply(event, await self._call(self.svc.detail, gid, draw_id))
 
     @filter.regex(r"^惠惠背包$")
     async def megumi_bag(self, event: AstrMessageEvent):
@@ -204,39 +212,53 @@ class MegumiAdventure(Star):
         n = self._num(self._text(event)[4:]) or 1
         yield await self._reply(event, await self._call(self.svc.exchange, gid, uid, n))
 
-    @filter.regex(r"^惠惠许愿\s*\S+")
+    @filter.regex(r"^惠惠许愿")
     async def megumi_wish(self, event: AstrMessageEvent):
         """许愿下一抽的变体"""
         if not (gid := self._gid(event)):
             return
+        name = self._text(event)[4:].strip()
+        if not name:
+            yield self._usage(event, "用法：惠惠许愿 变体名，例如「惠惠许愿 龙女」（变体名在「惠惠图鉴」里看）")
+            return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.wish, gid, uid, self._text(event)[4:].strip()))
+        yield await self._reply(event, await self._call(self.svc.wish, gid, uid, name))
 
-    @filter.regex(r"^惠惠重铸\s*#?\s*\d+$")
+    @filter.regex(r"^惠惠重铸")
     async def megumi_reroll(self, event: AstrMessageEvent):
         """重新随机属性"""
         if not (gid := self._gid(event)):
             return
+        draw_id = self._num(self._text(event)[4:])
+        if draw_id is None:
+            yield self._usage(event, "用法：惠惠重铸 #编号（编号在「我的惠惠」里看）")
+            return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.reroll, gid, uid, self._num(self._text(event)[4:])))
+        yield await self._reply(event, await self._call(self.svc.reroll, gid, uid, draw_id))
 
-    @filter.regex(r"^惠惠分解\s*#?\s*\d+\s*(确认)?$")
+    @filter.regex(r"^惠惠分解")
     async def megumi_decompose(self, event: AstrMessageEvent):
         """分解成结晶"""
         if not (gid := self._gid(event)):
             return
-        uid, _ = self._who(event)
         text = self._text(event)[4:]
-        yield await self._reply(event, await self._call(
-            self.svc.decompose, gid, uid, self._num(text), "确认" in text))
+        draw_id = self._num(text)
+        if draw_id is None:
+            yield self._usage(event, "用法：惠惠分解 #编号（SS 以上要加「确认」）")
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.decompose, gid, uid, draw_id, "确认" in text))
 
-    @filter.regex(r"^惠惠派遣\s*#?\s*\d+(\s+\S+)?$")
+    @filter.regex(r"^惠惠派遣")
     async def megumi_dispatch(self, event: AstrMessageEvent):
         """派惠惠去冒险：惠惠派遣 #编号 [区域]"""
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
         m = re.match(r"#?\s*(\d+)\s*(.*)$", self._text(event)[4:].strip())
+        if not m:
+            yield await self._reply(event, await self._call(self.svc.dispatch_usage, gid, uid))
+            return
         yield await self._reply(event, await self._call(
             self.svc.dispatch, gid, uid, int(m.group(1)), m.group(2).strip()))
 
@@ -246,7 +268,23 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.world_map, gid, uid, name))
+        reply = await self._call(self.svc.world_map, gid, uid, name)
+        if str(self._cfg("render_mode", "image")) == "image":
+            try:
+                from .core import mapimg  # Pillow 是 AstrBot 自带依赖；放在这里导入，万一缺失也不影响其他指令
+
+                out = self.data_dir / "map_cache" / f"{gid}_{uid}.png"
+                path, named = await asyncio.to_thread(mapimg.render, reply.data, out, self.data_dir.parent.parent)
+                yield event.chain_result([
+                    Comp.At(qq=event.get_sender_id()),
+                    Comp.Image.fromFileSystem(str(path)),
+                    Comp.Plain(mapimg.legend(reply.data, named)),
+                ])
+                return
+            except Exception as e:
+                logger.warning(f"[惠惠] 地图出图失败，改用文字：{e}")
+        reply = Reply("map", reply.data)
+        yield event.chain_result([Comp.At(qq=event.get_sender_id()), Comp.Plain("\n" + render.to_text(reply))])
 
     @filter.regex(r"^惠惠收获$")
     async def megumi_harvest(self, event: AstrMessageEvent):
