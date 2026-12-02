@@ -120,6 +120,10 @@ body {
 .rank .num { text-align: center; font-variant-numeric: tabular-nums; font-weight: 700; }
 .rank .hdr { font-size: 0.6rem; color: rgba(243,236,244,0.45); }
 .title { color: #f4c656; font-size: 0.66rem; margin-right: 0.25rem; }
+.lore { display: grid; grid-template-columns: 5rem 1fr; gap: 0.5rem; font-size: 0.7rem; line-height: 1.55;
+        margin: 0.35rem 0; color: rgba(243,236,244,0.88); }
+.lore b { color: #f4c656; font-weight: 700; }
+.lore.locked { opacity: 0.45; }
 </style>
 """
 
@@ -158,6 +162,11 @@ MEGUMI_TMPL = BASE_CSS + """
     {% endif %}
   </div>
   {% if r.line %}<div class="quote">「{{ r.line }}」</div>{% endif %}
+  {% if lore %}<div class="sec">
+    <div class="subhead">档案</div>
+    {% for it in lore %}<div class="lore {{ '' if it.unlocked else 'locked' }}"><b>{{ it.field }}</b>
+      <span>{% if it.unlocked %}{{ it.text }}{% else %}{{ it.need }} 级解锁{% endif %}</span></div>{% endfor %}
+  </div>{% endif %}
   {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
   <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
 </div>
@@ -289,7 +298,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             data = _megumi_data(d["result"])
             kicker = f"你在{d['region']}抓到了" if d.get("region") else "你从惠惠大陆抓到了"
             data.update(kicker=kicker, foot=draw_footer(d), owner=d["owner"],
-                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("⭐", "★")
+                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
             return MEGUMI_TMPL, data
         case "detail":
@@ -297,7 +306,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             extras = [d["headline"]] if d.get("headline") else []
             extras += [f"解锁成就【{a['name']}】，奖励 {a['reward']} 结晶" for a in d.get("achievements") or []]
             kicker = f"#{d['id']}" + (f" · 故乡 {d['region']}" if d.get("region") else "")
-            data.update(kicker=kicker, owner=f"主人：{d['owner']}", extras=extras,
+            data.update(kicker=kicker, owner=f"主人：{d['owner']}", extras=extras, lore=d.get("lore") or [],
                         foot=d.get("status") or "")
             return MEGUMI_TMPL, data
         case "collection":

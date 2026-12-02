@@ -428,6 +428,59 @@ class ServiceTest(unittest.TestCase):
         finally:
             mapimg.find_cjk_font = orig
 
+    def test_lore_data_complete(self):
+        names = [v.name for v in T.variants + T.all_festival_variants() + T.hidden]
+        self.assertEqual(set(T.lore), set(names))
+        for n in names:
+            for f in ("出身", "生活轨迹", "某些记录", "超级惠惠派对"):
+                self.assertTrue(T.lore[n].get(f, "").strip(), f"{n} 缺 {f}")
+        v = T.lore_view("猫娘惠惠", 0)  # A 级只解锁出身
+        self.assertEqual([x["unlocked"] for x in v], [True, False, False, False])
+        self.assertEqual(v[1]["text"], "")  # 没解锁的不泄露内容
+        self.assertEqual(T.new_lore("猫娘惠惠", 1, 3), ["某些记录", "超级惠惠派对"])
+        self.assertEqual(T.new_lore("猫娘惠惠", 3, 0), [])
+
+    def test_lore_unlock_by_best_rarity(self):
+        self.cfg.update(daily_limit=0, pity_threshold=0, rate_a=1, rate_s=0, rate_ss=0, rate_sss=0)
+        self.db.add_crystals("g1", "u1", 100)
+        self.assertIn("还没有遇到过", self.svc.archive("g1", "u1", "猫娘").data["text"])
+        self.svc.wish("g1", "u1", "猫娘")
+        d = self.draw().data
+        self.assertEqual(d["new_lore"], ["出身"])
+        self.assertIn("解锁档案：出身", render.to_text(Reply("draw", d)))
+        a = self.svc.archive("g1", "u1", "猫娘惠惠")
+        self.assertEqual(a.kind, "archive")
+        self.assertEqual(a.data["best"], "A")
+        txt = render.to_text(a)
+        self.assertIn("惠惠大陆大森林带", txt)
+        self.assertIn("🔒 S 级解锁", txt)
+        self.assertNotIn("惠薄荷", txt)
+        # 抽到 SS 的猫娘：一次解锁生活轨迹和某些记录
+        self.cfg.update(rate_a=0, rate_ss=1)
+        self.svc.wish("g1", "u1", "猫娘")
+        d = self.draw().data
+        self.assertEqual(d["new_lore"], ["生活轨迹", "某些记录"])
+        self.assertIn("惠薄荷", render.to_text(self.svc.archive("g1", "u1", "猫娘")))
+        # 再抽到 A 级的猫娘不会降级、也不会重复提示
+        self.cfg.update(rate_a=1, rate_ss=0)
+        self.svc.wish("g1", "u1", "猫娘")
+        self.assertEqual(self.draw().data["new_lore"], [])
+        self.assertEqual(self.db.dex_best("g1", "u1", "猫娘惠惠"), 2)
+        # 详情按这一只自己的评级显示
+        det = self.svc.detail("g1", d["id"])
+        self.assertEqual([x["unlocked"] for x in det.data["lore"]], [True, True, True, False])
+        built = cards.build(det)
+        json.dumps(built[1], ensure_ascii=False)
+        self.assertIn("惠惠档案", render.HELP)
+        self.assertIn("没有这位惠惠", self.svc.archive("g1", "u1", "火星惠惠").data["text"])
+        self.assertIn("亲眼见过", self.svc.archive("g1", "u1", "爆裂女神").data["text"])
+
+    def test_gift_raises_recipient_best(self):
+        self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
+        d = self.draw("u1").data
+        self.svc.gift("g1", "u1", d["id"], "u2")
+        self.assertEqual(self.db.dex_best("g1", "u2", d["result"].variant), 3)
+
     def test_achievements_and_title(self):
         d = self.draw().data
         self.assertIn("初入大陆", [a["name"] for a in d["achievements"]])
@@ -513,6 +566,7 @@ class MigrationTest(unittest.TestCase):
             p = db.get_player("g", "u", "2026-11-30")
             self.assertEqual((p["name"], p["pity"], p["today_count"], p["total_draws"]), ("老玩家", 3, 1, 1))
             self.assertEqual(db.dex("g", "u"), {r.variant})
+            self.assertEqual(db.dex_best("g", "u", r.variant), 0)
             row = db.get_megumi("g", 1)
             self.assertEqual(row["status"], "idle")
             self.assertEqual(len(db.day_draws("g", "2026-11-30")), 1)

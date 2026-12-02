@@ -195,6 +195,18 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, await self._call(self.svc.detail, gid, draw_id))
 
+    @filter.regex(r"^惠惠档案")
+    async def megumi_archive(self, event: AstrMessageEvent):
+        """惠惠档案 变体名：按见过的最高评级解锁设定"""
+        if not (gid := self._gid(event)):
+            return
+        name = self._text(event)[4:].strip()
+        if not name:
+            yield self._usage(event, "用法：惠惠档案 变体名，例如「惠惠档案 猫娘」")
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.archive, gid, uid, name))
+
     @filter.regex(r"^惠惠背包$")
     async def megumi_bag(self, event: AstrMessageEvent):
         """结晶、次数、心愿"""

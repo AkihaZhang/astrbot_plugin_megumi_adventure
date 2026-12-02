@@ -62,6 +62,8 @@ def draw_extras(d: dict) -> list[str]:
         out.append("📖 新图鉴！")
     elif d.get("gain"):
         out.append(f"已经有她了，转化为 {d['gain']} 个爆裂结晶")
+    if d.get("new_lore"):
+        out.append(f"📜 解锁档案：{'、'.join(d['new_lore'])}（惠惠档案 {d['result'].variant.removesuffix('惠惠')}）")
     out += _ach_lines(d.get("achievements"))
     if d.get("tip"):
         out.append("💡 " + d["tip"])
@@ -96,7 +98,26 @@ def _detail(d: dict) -> str:
     out += [LINE, *_body(r)]
     if r.line:
         out += [LINE, f"「{r.line}」"]
+    out += _lore_lines(d.get("lore"))
     out += _ach_lines(d.get("achievements"))
+    return "\n".join(out)
+
+
+def _lore_lines(items: list[dict] | None) -> list[str]:
+    if not items:
+        return []
+    out = [LINE + " 档案"]
+    for it in items:
+        out.append(f"【{it['field']}】" + (it["text"] if it["unlocked"] else f"🔒 {it['need']} 级解锁"))
+    return out
+
+
+def _archive(d: dict) -> str:
+    out = [f"📜 惠惠档案 ·【{d['variant']}】", f"你见过的最高评级：{d['best']}"]
+    out += _lore_lines(d["items"])
+    locked = [it for it in d["items"] if not it["unlocked"]]
+    if locked:
+        out.append(f"抓到 {locked[0]['need']} 级的她，就能解锁下一段档案。")
     return "\n".join(out)
 
 
@@ -237,6 +258,7 @@ HELP = """惠惠大陆大冒险 指令
 惠惠大陆大冒险 — 抓一只惠惠
 我的惠惠 / 惠惠图鉴 / 惠惠排行
 惠惠详情 #编号 — 查看任意一只
+惠惠档案 变体名 — 她的设定（按评级解锁）
 惠惠背包 — 结晶、次数、心愿
 ━━━━━━━━━━
 爆裂结晶玩法
@@ -284,6 +306,8 @@ def to_text(reply: Reply) -> str:
             return _report(d)
         case "map":
             return _map(d)
+        case "archive":
+            return _archive(d)
         case "help":
             return HELP
     return str(d)

@@ -14,8 +14,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .gacha import RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Region, Templates, short_name
+from .gacha import RARITIES, RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Region, Templates, short_name
 from .storage import Storage
+
+RARITIES_BY_RANK = {i: r for i, r in enumerate(RARITIES)}
 
 # 重复变体转化 / 分解获得的结晶
 CRYSTAL_VALUE = {"A": 1, "S": 3, "SS": 10, "SSS": 30}
@@ -171,7 +173,9 @@ class MegumiService:
         eng = self.engine()
         result = eng.draw(p["pity"], self.now().date(), wish=wish)
         draw_id = self.db.insert_megumi(gid, uid, result, today)
-        first = self.db.add_dex(gid, uid, result.variant)
+        old_best = self.db.dex_best(gid, uid, result.variant)
+        first = self.db.add_dex(gid, uid, result.variant, result.rank)
+        new_lore = self.t.new_lore(result.variant, old_best, result.rank)
         gain = 0 if first else CRYSTAL_VALUE[result.rarity]
         new_count = p["today_count"] + (0 if use_bonus else 1)
         bonus_left = p["bonus_draws"] - (1 if use_bonus else 0)
@@ -194,7 +198,7 @@ class MegumiService:
             "bonus_left": bonus_left, "used_bonus": use_bonus,
             "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
             "first": first, "gain": gain, "achievements": achs, "compact": compact, "tip": tip,
-            "region": self._region_name(result),
+            "region": self._region_name(result), "new_lore": new_lore,
         })
 
     # ---------- 成就 ----------
@@ -331,7 +335,25 @@ class MegumiService:
             "id": draw_id, "result": row["result"],
             "owner": self.db.player_name(gid, row["user_id"]),
             "status": self._status_label(row, now_ts), "region": self._region_name(row["result"]),
+            "lore": self.t.lore_view(row["result"].variant, row["result"].rank),
         })
+
+    def archive(self, gid: str, uid: str, name: str) -> Reply:
+        """惠惠档案：按自己见过的最高评级解锁设定。"""
+        v = self.t.find(name)
+        if v is None:
+            return msg("惠惠大陆上没有这位惠惠。变体名可以在「惠惠图鉴」里查看。")
+        best = self.db.dex_best(gid, uid, v.name)
+        if best is None:
+            if v.hidden:
+                return msg("关于她的传说，只有亲眼见过的人才知道。")
+            return msg(f"你还没有遇到过{v.name}，抓到她之后才能翻开她的档案。")
+        items = self.t.lore_view(v.name, best)
+        if not items:
+            return msg(f"{v.name}的档案还在整理中。")
+        region = self.t.region(v.region)
+        return Reply("archive", {"variant": v.name, "best": RARITIES_BY_RANK[best], "items": items,
+                                 "region": region.name if region else ""})
 
     def bag(self, gid: str, uid: str, name: str) -> Reply:
         today = self.today()
@@ -530,7 +552,7 @@ class MegumiService:
             if success and region and region.key == "pole" and self.t.hidden and self.rng.random() < pole_rate:
                 found = self.engine().build(self.rng.choice(self.t.hidden), "SSS")
                 fid = self.db.insert_megumi(gid, uid, found, today)
-                self.db.add_dex(gid, uid, found.variant)
+                self.db.add_dex(gid, uid, found.variant, found.rank)
                 finds.append({"id": fid, "variant": found.variant})
         self.db.update_player(
             gid, uid, crystals=p["crystals"] + crystals, bonus_draws=p["bonus_draws"] + draws,
@@ -664,7 +686,7 @@ class MegumiService:
         r: DrawResult = row["result"]
         self.db.update_megumi(draw_id, user_id=target, gifted_at=int(self.now().timestamp()))
         self.db.update_player(gid, uid, gift_count=p["gift_count"] + 1, gift_date=today)
-        self.db.add_dex(gid, target, r.variant)
+        self.db.add_dex(gid, target, r.variant, r.rank)
         self.db.update_player(gid, target)  # 确保对方有记录
         self.check_achievements(gid, target)
         reply = msg(f"你把 #{draw_id} {r.variant}（{r.rarity}）送给了 {self.db.player_name(gid, target)}。"

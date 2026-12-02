@@ -91,6 +91,7 @@ NEW_COLUMNS = [
     ("player", "gift_count", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "gift_date", "TEXT NOT NULL DEFAULT ''"),
     ("player", "dispatch_success", "INTEGER NOT NULL DEFAULT 0"),  # 1.3：派遣成功次数，用于解锁区域
+    ("dex", "best_rank", "INTEGER NOT NULL DEFAULT 0"),  # 1.4：见过的最高评级，用于解锁惠惠档案
 ]
 
 PLAYER_DEFAULTS = {
@@ -137,6 +138,11 @@ class Storage:
         self._conn.execute(
             "INSERT OR IGNORE INTO dex (group_id, user_id, variant)"
             " SELECT group_id, user_id, variant FROM megumi"
+        )
+        self._conn.execute(
+            "UPDATE dex SET best_rank=MAX(best_rank, COALESCE((SELECT MAX(m.rarity_rank) FROM megumi m"
+            " WHERE m.group_id=dex.group_id AND m.variant=dex.variant"
+            " AND (m.user_id=dex.user_id OR m.drawer_id=dex.user_id)), 0))"
         )
         self._conn.execute(
             "UPDATE player SET total_draws=(SELECT COUNT(*) FROM megumi h"
@@ -284,13 +290,28 @@ class Storage:
 
     # ---------- 图鉴 ----------
 
-    def add_dex(self, gid: str, uid: str, variant: str) -> bool:
-        """记入图鉴，返回是否是第一次获得。"""
+    def add_dex(self, gid: str, uid: str, variant: str, rank: int = 0) -> bool:
+        """记入图鉴并更新见过的最高评级，返回是否是第一次获得。"""
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT OR IGNORE INTO dex (group_id, user_id, variant) VALUES (?,?,?)", (gid, uid, variant)
+                "INSERT OR IGNORE INTO dex (group_id, user_id, variant, best_rank) VALUES (?,?,?,?)",
+                (gid, uid, variant, rank),
             )
-            return cur.rowcount > 0
+            first = cur.rowcount > 0
+            if not first:
+                self._conn.execute(
+                    "UPDATE dex SET best_rank=MAX(best_rank, ?) WHERE group_id=? AND user_id=? AND variant=?",
+                    (rank, gid, uid, variant),
+                )
+            return first
+
+    def dex_best(self, gid: str, uid: str, variant: str) -> int | None:
+        """见过的最高评级；没遇到过返回 None。"""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT best_rank FROM dex WHERE group_id=? AND user_id=? AND variant=?", (gid, uid, variant)
+            ).fetchone()
+        return None if r is None else int(r["best_rank"])
 
     def dex(self, gid: str, uid: str) -> set[str]:
         with self._lock:

@@ -87,6 +87,10 @@ class Festival:
         return md >= self.start or md <= self.end
 
 
+# 惠惠档案：字段与解锁所需评级
+LORE_FIELDS = [("出身", "A"), ("生活轨迹", "S"), ("某些记录", "SS"), ("超级惠惠派对", "SSS")]
+
+
 @dataclass
 class Templates:
     variants: list[Variant]
@@ -95,6 +99,7 @@ class Templates:
     hidden: list[Variant] = field(default_factory=list)
     dispatch_events: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     regions: list[Region] = field(default_factory=list)
+    lore: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | Path) -> Templates:
@@ -114,6 +119,11 @@ class Templates:
         hidden = [Variant(**v, hidden=True) for v in data.get("hidden", [])]
         if not variants:
             raise ValueError("templates.json 里至少要有一个常驻变体")
+        lore_path = Path(path).with_name("lore.json")
+        lore = {}
+        if lore_path.exists():
+            raw = json.loads(lore_path.read_text(encoding="utf-8"))
+            lore = {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
         return cls(
             variants,
             festivals,
@@ -121,7 +131,27 @@ class Templates:
             hidden,
             data.get("dispatch_events") or {},
             [Region(**r) for r in data.get("regions", [])],
+            lore,
         )
+
+    def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
+        """按评级给出档案：只列出写了内容的字段，没达到评级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
+        entry = self.lore.get(variant_name) or {}
+        out = []
+        for field_name, need in LORE_FIELDS:
+            text = (entry.get(field_name) or "").strip()
+            if not text:
+                continue
+            unlocked = best_rank is not None and best_rank >= RARITY_RANK[need]
+            out.append({"field": field_name, "need": need, "unlocked": unlocked, "text": text if unlocked else ""})
+        return out
+
+    def new_lore(self, variant_name: str, old_rank: int | None, new_rank: int) -> list[str]:
+        """从 old_rank 升到 new_rank 时新解锁了哪些档案字段。"""
+        entry = self.lore.get(variant_name) or {}
+        start = -1 if old_rank is None else old_rank
+        return [f for f, need in LORE_FIELDS
+                if (entry.get(f) or "").strip() and start < RARITY_RANK[need] <= new_rank]
 
     def active_festival_variants(self, today: date) -> list[Variant]:
         return [v for f in self.festivals if f.active(today) for v in f.variants]
