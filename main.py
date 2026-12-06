@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import re
 import shutil
 from datetime import datetime, time as dtime, timedelta, timezone
@@ -138,21 +139,48 @@ class MegumiAdventure(Star):
             return await asyncio.to_thread(fn, *args)
 
     async def _render(self, reply: Reply, umo: str | None = None) -> list:
-        """Reply → 消息链组件。图片模式下渲染失败自动退回文字。"""
-        if str(self._cfg("render_mode", "image")) == "image":
-            built = cards.build(reply)
-            if built:
-                tmpl, data = built
-                timeout = float(self._cfg("render_timeout", 8) or 0)
-                try:
-                    coro = self.html_render(tmpl, data, options=cards.RENDER_OPTIONS, umo=umo)
-                    url = await (asyncio.wait_for(coro, timeout) if timeout > 0 else coro)
-                    return [Comp.Image.fromURL(url)]
-                except asyncio.TimeoutError:
-                    logger.warning(f"[惠惠] 文转图超过 {timeout:g} 秒，改用文字")
-                except Exception as e:
-                    logger.warning(f"[惠惠] 图片渲染失败，改用文字：{e}")
+        """Reply → 消息链组件。图片模式下先用首选引擎，失败换另一个，都不行发文字。"""
+        if str(self._cfg("render_mode", "image")) == "image" and cards.build(reply):
+            engines = [self._render_local, self._render_remote]
+            if str(self._cfg("render_engine", "local")) == "remote":
+                engines.reverse()
+            for engine in engines:
+                if comp := await engine(reply, umo):
+                    return [comp]
         return [Comp.Plain(render.to_text(reply))]
+
+    def _render_label(self) -> str:
+        if str(self._cfg("render_mode", "image")) != "image":
+            return "纯文字"
+        return "图片（本地 Pillow）" if str(self._cfg("render_engine", "local")) != "remote" else "图片（文转图服务）"
+
+    async def _render_local(self, reply: Reply, umo: str | None = None):
+        """本地 Pillow 出图，几十毫秒。"""
+        try:
+            from .core import pilcards  # Pillow 是 AstrBot 自带依赖；放在这里导入，万一缺失也不影响文字
+
+            data = await asyncio.to_thread(pilcards.render, reply)
+        except Exception as e:
+            logger.warning(f"[惠惠] 本地出图失败：{e}")
+            return None
+        return Comp.Image.fromBase64(base64.b64encode(data).decode()) if data else None
+
+    async def _render_remote(self, reply: Reply, umo: str | None = None):
+        """AstrBot 文转图服务（网页截图），慢，作备用。"""
+        built = cards.build(reply)
+        if not built:
+            return None
+        tmpl, data = built
+        timeout = float(self._cfg("render_timeout", 8) or 0)
+        try:
+            coro = self.html_render(tmpl, data, options=cards.RENDER_OPTIONS, umo=umo)
+            url = await (asyncio.wait_for(coro, timeout) if timeout > 0 else coro)
+            return Comp.Image.fromURL(url)
+        except asyncio.TimeoutError:
+            logger.warning(f"[惠惠] 文转图服务超过 {timeout:g} 秒")
+        except Exception as e:
+            logger.warning(f"[惠惠] 文转图服务出图失败：{e}")
+        return None
 
     async def _reply(self, event: AstrMessageEvent, reply: Reply):
         chain = await self._render(reply, event.unified_msg_origin)
@@ -339,7 +367,7 @@ class MegumiAdventure(Star):
                 path, named = await asyncio.to_thread(mapimg.render, reply.data, out, self.data_dir.parent.parent)
                 yield event.chain_result([
                     Comp.At(qq=event.get_sender_id()),
-                    Comp.Image.fromFileSystem(str(path)),
+                    Comp.Image.fromBase64(base64.b64encode(path.read_bytes()).decode()),
                     Comp.Plain(mapimg.legend(reply.data, named)),
                 ])
                 return
@@ -430,7 +458,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^惠惠管理(\s+.*)?$")
     async def megumi_admin(self, event: AstrMessageEvent):
-        """惠惠管理 开启|关闭|状态|发放次数|发放结晶|重置次数|删除"""
+        """惠惠管理 开启|关闭|状态|统计|测速|发放次数|发放结晶|重置次数|删除"""
         gid = str(event.get_group_id() or "")
         if not gid:
             return
@@ -468,7 +496,7 @@ class MegumiAdventure(Star):
                 f"保底：{f'{pity} 抽内必出 SSS' if pity > 0 else '关闭'}\n"
                 f"概率权重 A/S/SS/SSS：{self._cfg('rate_a', 60)}/{self._cfg('rate_s', 28)}/"
                 f"{self._cfg('rate_ss', 10)}/{self._cfg('rate_sss', 2)}\n"
-                f"出图模式：{'图片' if self._cfg('render_mode', 'image') == 'image' else '文字'} · "
+                f"出图模式：{self._render_label()} · "
                 f"日报：{self._cfg('daily_report_time', '09:00') if self._cfg('daily_report', True) else '关闭'}\n"
                 f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"
             )
@@ -485,6 +513,15 @@ class MegumiAdventure(Star):
             yield await self._reply(event, await self._call(self.svc.reset_today, gid, targets))
         elif action == "统计":
             yield await self._reply(event, await self._call(self.svc.stats, gid))
+        elif action == "测速":
+            try:
+                from .core import bench
+
+                text = await asyncio.to_thread(bench.run, self.templates)
+            except Exception as e:
+                logger.warning(f"[惠惠] 测速失败：{e}")
+                text = f"测速失败：{e}"
+            yield event.plain_result(text + f"\n当前出图模式：{self._render_label()}")
         elif action == "删除":
             draw_id = self._num(" ".join(args[1:]))
             if draw_id is None:
@@ -493,7 +530,7 @@ class MegumiAdventure(Star):
             yield await self._reply(event, await self._call(self.svc.admin_delete, gid, draw_id))
         else:
             yield event.plain_result(
-                "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
+                "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
 
     # ---------- 日报 ----------
 

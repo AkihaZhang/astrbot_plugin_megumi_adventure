@@ -1,7 +1,7 @@
 """惠惠地图：在本地用 Pillow 把区域标记画到地图上。
 
 不走远端文转图服务（那张大图要渲染二十多秒），本地画图几十毫秒就好。
-服务器上有中文字体时直接标出区域名；没有中文字体时画编号圆点，配合文字图例。
+优先用插件自带的思源黑体子集；万一字体文件丢了再找系统字体，都没有时画编号圆点，配合文字图例。
 """
 
 from __future__ import annotations
@@ -10,9 +10,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-MAP_PATH = Path(__file__).resolve().parent.parent / "resources" / "map.png"
+RES = Path(__file__).resolve().parent.parent / "resources"
+MAP_PATH = RES / "map.png"
 SCALE = 1.4  # 放大一点，QQ 里看得清
 FONT_CANDIDATES = [
+    str(RES / "fonts" / "NotoSansSC-Subset-Bold.ttf"),
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
@@ -106,7 +108,7 @@ def render(data: dict, out_path: str | Path, data_dir: Path | None = None) -> tu
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_path, optimize=True)
+    img.save(out_path)  # 像素画存 PNG 比 JPEG 小也清楚；optimize 要多花 100 多毫秒，不开
     return out_path, font is not None
 
 

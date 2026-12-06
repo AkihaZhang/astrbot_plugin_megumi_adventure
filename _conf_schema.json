@@ -8,7 +8,7 @@
   "render_mode": {
     "type": "string",
     "description": "输出方式",
-    "hint": "图片模式使用 AstrBot 的文转图服务，渲染失败时自动改用文字。",
+    "hint": "图片模式下出图失败时自动改用文字。",
     "default": "image",
     "options": [
       "image",
@@ -19,10 +19,24 @@
       "纯文字"
     ]
   },
+  "render_engine": {
+    "type": "string",
+    "description": "出图引擎",
+    "hint": "本地：插件自己用 Pillow 画，自带中文字体，N100 上几十到一两百毫秒。远端：AstrBot 的文转图服务（网页截图），慢但样式和旧版一致。首选失败时会自动试另一个，再不行发文字。",
+    "default": "local",
+    "options": [
+      "local",
+      "remote"
+    ],
+    "labels": [
+      "本地 Pillow（推荐）",
+      "AstrBot 文转图服务"
+    ]
+  },
   "render_timeout": {
     "type": "float",
-    "description": "出图超时（秒）",
-    "hint": "文转图服务超过这个时间还没返回，就直接发文字，免得群友以为没反应。0 表示一直等。",
+    "description": "远端出图超时（秒）",
+    "hint": "只对 AstrBot 文转图服务有效：超过这个时间还没返回，就换下一种方式。0 表示一直等。",
     "default": 8
   },
   "compact_a": {

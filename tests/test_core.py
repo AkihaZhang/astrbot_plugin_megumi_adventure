@@ -737,6 +737,71 @@ class ServiceTest(unittest.TestCase):
             if built:
                 json.dumps(built[1], ensure_ascii=False)  # 模板数据必须能序列化发给渲染服务
 
+    def test_pil_cards(self):
+        """本地出图：每种卡片都能画出来，尺寸合理；卡片上的字自带字体都有。"""
+        try:
+            from PIL import Image
+
+            from core import bench, pilcards
+        except ImportError:
+            self.skipTest("没有 Pillow")
+        drawn = []
+        orig = pilcards.Painter.text
+
+        def spy(painter, x, y, s, *a, **k):
+            drawn.append(s)
+            return orig(painter, x, y, s, *a, **k)
+
+        pilcards.Painter.text = spy
+        try:
+            self.cfg.update(daily_limit=0)
+            replies = [self.svc.multi("g1", "u1", "x", 10, True)]
+            for _ in range(5):
+                replies.append(self.draw())
+            i = self.db.list_user("g1", "u1")[0]["id"]
+            replies += [self.svc.collection("g1", "u1", "x"), self.svc.dex("g1", "u1", "x"),
+                        self.svc.ranking("g1"), self.svc.detail("g1", i)]
+            self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
+            sss = self.draw()
+            replies += [sss, self.svc.detail("g1", sss.data["id"])]
+            kinds = set()
+            for r in replies:
+                if not cards.build(r):
+                    continue
+                data = pilcards.render(r)
+                self.assertIsNotNone(data, r.kind)
+                im = Image.open(__import__("io").BytesIO(data))
+                self.assertEqual(im.format, "JPEG")
+                self.assertEqual(im.width, pilcards.W)
+                self.assertTrue(300 < im.height < 8000, (r.kind, im.height))
+                kinds.add(r.kind)
+            self.assertLessEqual({"draw", "multi", "collection", "dex", "ranking", "detail"}, kinds)
+            # 不出图的回复返回 None
+            self.assertIsNone(pilcards.render(Reply("help")))
+            # 测速能跑完
+            report = bench.run(T, rounds=1)
+            self.assertIn("十连", report)
+            self.assertIn("地图", report)
+        finally:
+            pilcards.Painter.text = orig
+
+        try:
+            from fontTools.ttLib import TTFont
+        except ImportError:
+            self.skipTest("没有 fontTools，跳过字体覆盖检查")
+        def is_emoji(c):
+            o = ord(c)
+            return o >= 0x1F000 or 0x2300 <= o < 0x2400 or 0x2600 <= o < 0x2800 or 0x2B00 <= o < 0x2C00 \
+                or c in "\ufe0f\u200d"
+
+        static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json")]
+        static.append((ROOT / "core" / "service.py").read_text(encoding="utf-8"))
+        need = {c for t in static for c in t if ord(c) > 0x7F and not is_emoji(c)}
+        need |= {c for t in drawn for c in t if not c.isspace()}  # 卡片上实际画出来的字，一个都不能缺
+        for fn in ("NotoSansSC-Subset-Regular.ttf", "NotoSansSC-Subset-Bold.ttf"):
+            cmap = TTFont(ROOT / "resources" / "fonts" / fn).getBestCmap()
+            missing = sorted(c for c in need if ord(c) not in cmap)
+            self.assertFalse(missing, f"{fn} 缺字：{''.join(missing)}")
 
 class MigrationTest(unittest.TestCase):
     def test_v1_database_upgrades(self):
