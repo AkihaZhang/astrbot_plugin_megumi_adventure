@@ -19,6 +19,12 @@
       "纯文字"
     ]
   },
+  "render_timeout": {
+    "type": "float",
+    "description": "出图超时（秒）",
+    "hint": "文转图服务超过这个时间还没返回，就直接发文字，免得群友以为没反应。0 表示一直等。",
+    "default": 8
+  },
   "compact_a": {
     "type": "bool",
     "description": "A 级结果只回一行",
@@ -165,6 +171,33 @@
     "hint": "防止小号抽卡送给大号分解刷结晶。0 表示不限制。",
     "default": 7
   },
+  "daily_tasks": {
+    "type": "bool",
+    "description": "开启每日任务",
+    "hint": "抽卡 3 次、派遣 1 次、对决 1 次，各给结晶，全部完成再加奖励。",
+    "default": true
+  },
+  "task_reward": {
+    "type": "int",
+    "description": "每项每日任务奖励的结晶",
+    "default": 3
+  },
+  "task_bonus": {
+    "type": "int",
+    "description": "每日任务全部完成的额外结晶",
+    "default": 5
+  },
+  "harvest_day": {
+    "type": "bool",
+    "description": "开启丰收日",
+    "hint": "每天每个群随机一个区域，派遣去那里结晶翻倍。",
+    "default": true
+  },
+  "harvest_day_mult": {
+    "type": "float",
+    "description": "丰收日派遣结晶倍率",
+    "default": 2
+  },
   "daily_report": {
     "type": "bool",
     "description": "每天自动发送昨日日报",
@@ -187,5 +220,11 @@
     "type": "string",
     "description": "每日次数重置和日报所用的时区",
     "default": "Asia/Shanghai"
+  },
+  "backup_keep_days": {
+    "type": "int",
+    "description": "数据库自动备份保留天数",
+    "hint": "每天自动备份一次到插件数据目录的 backups 文件夹。0 表示不备份。",
+    "default": 7
   }
 }

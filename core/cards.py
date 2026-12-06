@@ -204,7 +204,7 @@ DEX_TMPL = BASE_CSS + """
     <div class="progress"><i style="width: {{ (got * 100 / all) | round(1) }}%"></i></div>
   </div></div>
   {% for g in groups %}
-  <div class="sec"><div class="subhead">{{ g.region }}</div><div class="grid">
+  <div class="sec"><div class="subhead">{{ g.region }}{% if g.done %} · 已集齐{% endif %}</div><div class="grid">
     {% for v in g["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.short }}</div>{% endfor %}
   </div></div>
   {% endfor %}
@@ -320,8 +320,9 @@ def _multi_data(d: dict) -> dict:
         items.append({"rarity": it["rarity"], "variant": it["variant"], "note": " · ".join(notes),
                       "hi": it["rarity"] in ("SS", "SSS") or it["festival"] or it["hidden"]})
     summary = multi_summary(d)
-    clean = lambda t: t.replace("📜 ", "").replace("🏅 ", "").replace("💡 ", "").replace("⭐", "★")
-    extras = [clean(x) for x in summary[1:] if x.startswith(("📜", "🏅", "💡"))]
+    clean = lambda t: (t.replace("📜 ", "").replace("🏅 ", "").replace("💡 ", "").replace("✅ ", "")
+                       .replace("🎉 ", "").replace("⭐", "★"))
+    extras = [clean(x) for x in summary[1:] if x.startswith(("📜", "🏅", "💡", "✅", "🎉"))]
     foot = next((x for x in summary[1:] if "距保底" in x or "今日剩余" in x), "")
     where = f" · {d['best']['region']}" if d["best"].get("region") else ""
     data.update(
@@ -358,7 +359,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             data = _megumi_data(d["result"])
             kicker = f"你在{d['region']}抓到了" if d.get("region") else "你从惠惠大陆抓到了"
             data.update(kicker=kicker, foot=draw_footer(d), owner=d["owner"],
-                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("⭐", "★")
+                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("✅ ", "").replace("🎉 ", "").replace("🎁 ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
             return MEGUMI_TMPL, data
         case "detail":

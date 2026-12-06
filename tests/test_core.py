@@ -182,14 +182,15 @@ class ServiceTest(unittest.TestCase):
 
     def test_duplicates_give_crystals(self):
         self.cfg.update(daily_limit=0, **{f"rate_{k}": v for k, v in
-                                          {"a": 1, "s": 0, "ss": 0, "sss": 0}.items()}, pity_threshold=0)
+                                          {"a": 1, "s": 0, "ss": 0, "sss": 0}.items()}, pity_threshold=0,
+                        daily_tasks=False)
         gained = 0
         for _ in range(60):
             d = self.draw().data
             if not d["first"]:
                 self.assertEqual(d["gain"], CRYSTAL_VALUE["A"])
                 gained += d["gain"]
-        ach_reward = sum(a.reward for a in ACHIEVEMENTS if a.key in self.db.achievements("g1", "u1"))
+        ach_reward = sum(a.reward for a in self.svc.all_achs if a.key in self.db.achievements("g1", "u1"))
         self.assertEqual(self.player()["crystals"], gained + ach_reward)
         self.assertGreater(gained, 0)
 
@@ -576,6 +577,106 @@ class ServiceTest(unittest.TestCase):
         for r in (self.svc.bag("g1", "u1", "x"), Reply("help")):
             self.assertNotIn("爆裂结晶", render.to_text(r))
         self.assertIn("惠惠十连", render.HELP)
+
+    def test_daily_tasks(self):
+        self.cfg.update(daily_limit=0, task_reward=3, task_bonus=5)
+        self.assertEqual(self.draw().data["tasks"], [])
+        self.draw()
+        d = self.draw().data
+        self.assertEqual(d["tasks"], ["✅ 每日任务【抽卡 3 次】完成，+3 结晶"])
+        self.assertFalse(d["compact"])
+        self.assertIn("每日任务【抽卡 3 次】完成", render.to_text(Reply("draw", d)))
+        self.assertEqual(self.draw().data["tasks"], [])  # 只奖励一次
+        a = self.draw().data["id"]
+        t = self.svc.dispatch("g1", "u1", a, "核心区").data["text"]
+        self.assertIn("派遣 1 次", t)
+        self.draw("u2")
+        r = self.svc.duel("g1", "u1", "x", "u2")
+        if not r.data.get("bully"):
+            self.assertIn("🎉 今日任务全部完成，额外 +5 结晶", r.data["tasks"])
+        self.assertIn("✅ 抽卡 3 次（3/3）", self.svc.tasks("g1", "u1", "x").data["text"])
+        self.clock.advance(86400)  # 第二天重置
+        self.assertIn("⬜ 抽卡 3 次（0/3）", self.svc.tasks("g1", "u1", "x").data["text"])
+        # 十连一次就完成抽卡任务
+        self.assertTrue(self.svc.multi("g2", "u5", "x", 10, True).data["tasks"])
+        self.cfg["daily_tasks"] = False
+        self.assertEqual(self.svc.multi("g3", "u5", "x", 10, True).data["tasks"], [])
+
+    def test_region_collector(self):
+        self.cfg.update(daily_limit=0)
+        names = [a.name for a in self.svc.all_achs]
+        self.assertIn("惠惠聚辱山脉收藏家", names)
+        self.assertIn("惠惠大陆现代区收藏家", names)
+        self.assertNotIn("惠惠龙巢收藏家", names)  # 只有 1 种变体的区域不算
+        self.db.add_crystals("g1", "u1", 100)
+        self.svc.wish("g1", "u1", "猫娘"); self.draw()
+        self.svc.wish("g1", "u1", "牧场")
+        d = self.draw().data
+        got = [a["name"] for a in d["achievements"]]
+        self.assertIn("惠惠聚辱山脉收藏家", got)
+        self.assertIn("已佩戴", self.svc.set_title("g1", "u1", "惠惠聚辱山脉收藏家").data["text"])
+        groups = {g["region"]: g for g in self.svc.dex("g1", "u1", "x").data["groups"]}
+        self.assertTrue(groups["惠惠聚辱山脉"]["done"])
+        self.assertFalse(groups["惠惠大陆魔法区"]["done"])
+        self.assertIn("🏆惠惠聚辱山脉", render.to_text(self.svc.dex("g1", "u1", "x")))
+
+    def test_harvest_day(self):
+        self.cfg.update(daily_limit=0)
+        ev = self.svc.event_region("g1")
+        self.assertEqual(ev, self.svc.event_region("g1"))  # 同一天同一个群固定
+        self.assertLessEqual(ev.unlock, 8)
+        days = {self.svc.event_region("g1", f"2026-12-{d:02d}").key for d in range(1, 29)}
+        self.assertGreater(len(days), 3)  # 每天会变
+        # 找一个丰收日落在初始开放区域的群
+        gid = next(g for g in (f"g{i}" for i in range(200))
+                   if self.svc.event_region(g).key in ("core", "north_gate"))
+        ev = self.svc.event_region(gid)
+        a = self.svc.draw(gid, "u1", "x").data["id"]
+        text = self.svc.dispatch(gid, "u1", a, ev.name).data["text"]
+        self.assertIn("丰收日", text)
+        self.assertEqual(self.db.get_megumi(gid, a)["dispatch_event"], 1)
+        self._force_dispatch_success()
+        self.clock.advance(4 * 3600 + 1)
+        e = self.svc.harvest(gid, "u1").data["events"][0]
+        self.assertTrue(e["harvest"])
+        self.assertGreaterEqual(e["gain"], 6)  # (3~8 + A 级加成 0) × 区域倍率 1 × 丰收日 2
+        self.assertIn("丰收日翻倍", render.to_text(Reply("harvest", {"events": [e], "crystals": e["gain"],
+                                                                    "draws": 0, "still_out": 0})))
+        m = self.svc.world_map(gid, "u1", "x").data
+        self.assertEqual(m["event"], ev.name)
+        self.assertTrue(any(r["event"] for r in m["regions"]))
+        self.assertIn("今日丰收日", self.svc.dispatch_usage(gid, "u1").data["text"])
+        self.cfg["harvest_day"] = False
+        self.assertIsNone(self.svc.event_region(gid))
+
+    def test_stats(self):
+        self.cfg.update(daily_limit=0)
+        for _ in range(4):
+            self.draw("u1")
+        self.draw("u2")
+        t = self.svc.stats("g1").data["text"]
+        self.assertIn("今日：2 人冒险 5 次", t)
+        self.assertIn("设定 60%", t)
+        self.assertIn("玩家 2 人", t)
+        self.assertIn("今日丰收日", t)
+
+    def test_backup_and_config_migration(self):
+        from core.migrate import migrate_config
+        self.draw()
+        dst = Path(self.tmp.name) / "backups" / "b.db"
+        self.db.backup_to(dst)
+        conn = sqlite3.connect(dst)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM megumi").fetchone()[0], 1)
+        conn.close()
+        cfg = {"daily_limit": 5, "festival_rate": 25, "hidden_rate": "0.3"}  # 25 是管理员自己改的
+        changed = migrate_config(cfg, self.db)
+        self.assertEqual(cfg["daily_limit"], 10)
+        self.assertEqual(cfg["festival_rate"], 25)
+        self.assertEqual(cfg["hidden_rate"], 0.5)
+        self.assertEqual(len(changed), 2)
+        cfg["daily_limit"] = 5  # 迁移只执行一次，之后管理员改回 5 也不会被覆盖
+        self.assertEqual(migrate_config(cfg, self.db), [])
+        self.assertEqual(cfg["daily_limit"], 5)
 
     def test_achievements_and_title(self):
         d = self.draw().data

@@ -1,8 +1,8 @@
 name: astrbot_plugin_megumi_adventure
 display_name: 惠惠大陆大冒险
-short_desc: 惠惠大陆抽卡：十连、收集、结晶、地图探索、派遣、对决、档案
+short_desc: 惠惠大陆抽卡：十连、收集、地图探索、派遣、对决、档案、每日任务
 desc: 发送「惠惠大陆大冒险」抓一只惠惠。四档评级逐级解锁属性，重复转化惠惠结晶，可兑换、许愿、重铸；支持派遣冒险、群友对决、赠送、成就称号、图片卡片、每日日报与群白名单。
-version: 1.5.0
+version: 1.6.0
 author: AkihaZhang
 repo: https://github.com/AkihaZhang/astrbot_plugin_megumi_adventure
 category: entertainment

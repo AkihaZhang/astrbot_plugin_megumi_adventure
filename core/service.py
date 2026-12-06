@@ -54,6 +54,13 @@ ACHIEVEMENTS = [
 ]
 ACH_BY_NAME = {a.name: a for a in ACHIEVEMENTS}
 
+# 每日任务：(键, 名称, 目标次数, 玩家表里的计数字段)
+DAILY_TASKS = [
+    ("draw", "抽卡 3 次", 3, "task_draw"),
+    ("dispatch", "派遣 1 次", 1, "task_dispatch"),
+    ("duel", "对决 1 次", 1, "task_duel"),
+]
+
 
 @dataclass
 class Reply:
@@ -95,6 +102,17 @@ class MegumiService:
         self.rng = rng or random.Random()
         self._last_draw: dict[tuple[str, str], float] = {}
         self._group_hits: dict[str, deque] = {}
+        # 区域收藏家：集齐某个区域全部常驻变体（至少 2 种的区域才算）
+        self.region_members: dict[str, set[str]] = {}
+        region_achs = []
+        for r in templates.regions:
+            members = {v.name for v in templates.variants if v.region == r.name}
+            if len(members) >= 2:
+                self.region_members[f"region_{r.key}"] = members
+                region_achs.append(Achievement(f"region_{r.key}", f"{r.name}收藏家",
+                                               f"集齐{r.name}的全部 {len(members)} 种常驻惠惠", 10 * len(members)))
+        self.all_achs = ACHIEVEMENTS + region_achs
+        self.ach_by_name = {a.name: a for a in self.all_achs}
 
     # ---------- 工具 ----------
 
@@ -232,16 +250,18 @@ class MegumiService:
             return self._out_of_draws(p)
         one = self._draw_one(gid, uid, name, self.engine())
         self._pass_gate(gid, uid)
+        task_lines = self.task_progress(gid, uid, "draw", 1)
         result = one["result"]
         tip = "新人提示：发送「惠惠帮助」查看结晶、派遣、对决、十连等玩法" if one["first_ever"] else ""
         compact = (bool(self._cfg("compact_a", True)) and result.rarity == "A"
-                   and not one["achievements"] and not tip)
+                   and not one["achievements"] and not tip and not task_lines)
         return Reply("draw", {
             "id": one["id"], "result": result, "owner": name, "title": one["title"],
             "remaining": one["remaining"], "bonus_left": one["bonus_left"], "used_bonus": one["used_bonus"],
             "pity_left": one["pity_left"], "first": one["first"], "gain": one["gain"],
             "achievements": one["achievements"], "compact": compact, "tip": tip,
             "region": self._region_name(result), "new_lore": one["new_lore"], "fest_forced": one["fest_forced"],
+            "tasks": task_lines,
         })
 
     def multi(self, gid: str, uid: str, name: str, n: int, strict: bool) -> Reply:
@@ -274,6 +294,7 @@ class MegumiService:
                 lore.append({"variant": one["result"].variant, "fields": one["new_lore"]})
             last = one
         self._pass_gate(gid, uid)
+        task_lines = self.task_progress(gid, uid, "draw", n)
         counts = {r: sum(1 for x in items if x["result"].rarity == r) for r in RARITIES}
         best = max(items, key=lambda x: (x["result"].rank, x["result"].hidden, x["result"].festival is not None))
         return Reply("multi", {
@@ -290,13 +311,14 @@ class MegumiService:
             "remaining": last["remaining"], "bonus_left": last["bonus_left"],
             "pity_left": last["pity_left"], "fest_left": last["fest_left"],
             "tip": "新人提示：发送「惠惠帮助」查看结晶、派遣、对决等玩法" if items[0]["first_ever"] else "",
+            "tasks": task_lines,
         })
 
     # ---------- 成就 ----------
 
     def check_achievements(self, gid: str, uid: str, result: DrawResult | None = None) -> list[dict]:
         have = self.db.achievements(gid, uid)
-        todo = [a for a in ACHIEVEMENTS if a.key not in have]
+        todo = [a for a in self.all_achs if a.key not in have]
         if not todo:
             return []
         today = self.today()
@@ -343,6 +365,8 @@ class MegumiService:
                     return p["dispatch_done"] >= 20
                 case "explore_all":
                     return bool(self.t.regions) and len(self.t.unlocked_regions(p["dispatch_success"])) == len(self.t.regions)
+            if key in self.region_members:
+                return self.region_members[key] <= dex
             return False
 
         unlocked = []
@@ -356,7 +380,7 @@ class MegumiService:
         have = self.db.achievements(gid, uid)
         p = self.db.get_player(gid, uid, self.today())
         items = [{"name": a.name, "desc": a.desc, "reward": a.reward, "done": a.key in have}
-                 for a in ACHIEVEMENTS]
+                 for a in self.all_achs]
         return Reply("achievements", {"owner": name, "title": p["title"], "items": items})
 
     def set_title(self, gid: str, uid: str, title: str) -> Reply:
@@ -364,13 +388,98 @@ class MegumiService:
         if title in ("", "无", "取消"):
             self.db.update_player(gid, uid, title="")
             return msg("已取下称号。")
-        a = ACH_BY_NAME.get(title)
+        a = self.ach_by_name.get(title)
         if a is None:
             return msg("没有这个称号。发送「惠惠成就」查看已解锁的称号。")
         if a.key not in self.db.achievements(gid, uid):
             return msg(f"你还没有解锁「{title}」：{a.desc}。")
         self.db.update_player(gid, uid, title=title)
         return msg(f"已佩戴称号【{title}】。")
+
+    # ---------- 每日任务 ----------
+
+    def task_progress(self, gid: str, uid: str, kind: str, n: int = 1) -> list[str]:
+        """记录任务进度；刚完成的任务自动发奖励，返回要显示的提示。"""
+        if not bool(self._cfg("daily_tasks", True)) or n <= 0:
+            return []
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        task = next((t for t in DAILY_TASKS if t[0] == kind), None)
+        if task is None:
+            return []
+        field_name = task[3]
+        done = set(filter(None, p["task_done"].split(",")))
+        value = p[field_name] + n
+        reward = self.cfg_int("task_reward", 3)
+        bonus = self.cfg_int("task_bonus", 5)
+        lines, gain = [], 0
+        if kind not in done and value >= task[2]:
+            done.add(kind)
+            gain += reward
+            lines.append(f"✅ 每日任务【{task[1]}】完成，+{reward} 结晶")
+            if len(done) == len(DAILY_TASKS):
+                gain += bonus
+                lines.append(f"🎉 今日任务全部完成，额外 +{bonus} 结晶")
+        self.db.update_player(gid, uid, task_date=today, **{field_name: value}, task_done=",".join(sorted(done)),
+                              crystals=p["crystals"] + gain)
+        return lines
+
+    def tasks(self, gid: str, uid: str, name: str) -> Reply:
+        if not bool(self._cfg("daily_tasks", True)):
+            return msg("每日任务没有开启。")
+        p = self.db.get_player(gid, uid, self.today())
+        done = set(filter(None, p["task_done"].split(",")))
+        reward = self.cfg_int("task_reward", 3)
+        bonus = self.cfg_int("task_bonus", 5)
+        lines = [f"{name} 的每日任务（每项 {reward} 结晶，全部完成再 +{bonus}）", "━━━━━━━━━━"]
+        for key, label, goal, field_name in DAILY_TASKS:
+            mark = "✅" if key in done else "⬜"
+            lines.append(f"{mark} {label}（{min(p[field_name], goal)}/{goal}）")
+        ev = self.event_region(gid)
+        if ev:
+            lines.append(f"🌾 今日丰收日：【{ev.name}】，派遣去那里结晶翻倍")
+        return msg("\n".join(lines))
+
+    # ---------- 丰收日 ----------
+
+    def event_region(self, gid: str, day: str | None = None) -> Region | None:
+        """每天每个群随机一个丰收日区域，派遣去那里结晶翻倍。只在派遣成功 8 次内能解锁的区域里选，多数人都用得上。"""
+        if not bool(self._cfg("harvest_day", True)):
+            return None
+        pool = [r for r in self.t.regions if r.unlock <= 8]
+        if not pool:
+            return None
+        return random.Random(f"{gid}-{day or self.today()}").choice(pool)
+
+    # ---------- 管理统计 ----------
+
+    def stats(self, gid: str) -> Reply:
+        today = self.today()
+        ov = self.db.group_overview(gid)
+        rows = self.db.day_draws(gid, today)
+        weights = self.engine().weights
+        total_w = sum(weights.values()) or 1
+        lines = ["📊 惠惠大陆统计（本群）", "━━━━━━━━━━"]
+        if rows:
+            c = {r: sum(1 for x in rows if x["rarity"] == r) for r in RARITIES}
+            n = len(rows)
+            players = len({x["user_id"] for x in rows})
+            lines.append(f"今日：{players} 人冒险 {n} 次")
+            lines.append("今日出率：" + " ".join(
+                f"{r} {c[r] * 100 / n:.0f}%（设定 {weights[r] * 100 / total_w:.0f}%）" for r in reversed(RARITIES)))
+        else:
+            lines.append("今日还没有人冒险")
+        held = ov["by_rarity"]
+        lines.append(f"玩家 {ov['players']} 人 · 持有惠惠 {ov['held']} 只（"
+                     + " ".join(f"{r}×{held.get(r, 0)}" for r in reversed(RARITIES)) + "）")
+        avg = ov["crystals"] / ov["players"] if ov["players"] else 0
+        lines.append(f"惠惠结晶：全群 {ov['crystals']} 个，人均 {avg:.1f}")
+        lines.append(f"派遣中：{ov['dispatching']} 只")
+        fest = self.t.active_festival(self.now().date())
+        lines.append(f"当前活动：{fest.name if fest else '无'}")
+        ev = self.event_region(gid)
+        lines.append(f"今日丰收日：{ev.name if ev else '未开启'}")
+        return msg("\n".join(lines), at=False)
 
     # ---------- 查询 ----------
 
@@ -405,7 +514,8 @@ class MegumiService:
         for region in self.t.regions:
             items = [x for x, v in zip(regular, self.t.variants) if v.region == region.name]
             if items:
-                groups.append({"region": region.name, "items": items})
+                groups.append({"region": region.name, "items": items,
+                               "done": len(items) >= 2 and all(x["owned"] for x in items)})
         rest = [x for x, v in zip(regular, self.t.variants) if not self.t.region(v.region)]
         if rest:
             groups.append({"region": "其他", "items": rest})
@@ -562,6 +672,9 @@ class MegumiService:
         else:
             lines.append("你现在没有空闲的惠惠，先发送「惠惠大陆大冒险」抓一只吧。")
         lines.append(f"已开放的区域：{opened}")
+        ev = self.event_region(gid)
+        if ev:
+            lines.append(f"🌾 今日丰收日：【{ev.name}】，派去那里结晶翻倍")
         return msg("\n".join(lines))
 
     def dispatch(self, gid: str, uid: str, draw_id: int, region_text: str = "") -> Reply:
@@ -587,15 +700,24 @@ class MegumiService:
         hours = max(0.1, self.cfg_float("dispatch_hours", 4))
         now = self.now()
         end = int(now.timestamp() + hours * 3600)
-        self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end, dispatch_region=region.key)
+        ev = self.event_region(gid)
+        is_event = ev is not None and ev.key == region.key
+        self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end, dispatch_region=region.key,
+                              dispatch_event=int(is_event))
         back = datetime.fromtimestamp(end, now.tzinfo).strftime("%H:%M")
         rate = self.dispatch_rate(r, region)
         home = self.t.region_of(r.variant) == region
-        return msg(f"#{draw_id} {r.variant} 出发前往【{region.name}】！预计 {back} 归来"
-                   f"（{fmt_left(end - int(now.timestamp()))}）。\n"
-                   f"这里看重{region.focus}，成功率约 {int(rate * 100)}%"
-                   + ("（回到故乡 +10%）" if home else "")
-                   + f"，奖励 ×{region.mult:g}。归来后发送「惠惠收获」领取。")
+        text = (f"#{draw_id} {r.variant} 出发前往【{region.name}】！预计 {back} 归来"
+                f"（{fmt_left(end - int(now.timestamp()))}）。\n"
+                f"这里看重{region.focus}，成功率约 {int(rate * 100)}%"
+                + ("（回到故乡 +10%）" if home else "")
+                + f"，奖励 ×{region.mult:g}。归来后发送「惠惠收获」领取。")
+        if is_event:
+            text += f"\n🌾 今天是【{region.name}】的丰收日，这次冒险成功的结晶 ×{self.cfg_float('harvest_day_mult', 2):g}！"
+        elif ev and ev in unlocked:
+            text += f"\n🌾 提示：今天的丰收日是【{ev.name}】，派去那里结晶翻倍。"
+        lines = self.task_progress(gid, uid, "dispatch", 1)
+        return msg(text + ("\n" + "\n".join(lines) if lines else ""))
 
     def dispatch_rate(self, r: DrawResult, region: Region | None = None) -> float:
         region = region or self.t.region("north_gate")
@@ -635,6 +757,9 @@ class MegumiService:
             region = self.t.region(row.get("dispatch_region") or "north_gate")
             success = self.rng.random() < self.dispatch_rate(r, region)
             mult = region.mult if region else 1.0
+            harvest = success and bool(row.get("dispatch_event"))
+            if harvest:
+                mult *= self.cfg_float("harvest_day_mult", 2)
             gain = round((self.rng.randint(3, 8) + DISPATCH_BONUS[r.rarity]) * mult) if success else 1
             extra = 1 if success and self.rng.random() < 0.15 else 0
             crystals += gain
@@ -642,8 +767,9 @@ class MegumiService:
             successes += int(success)
             events.append({"id": row["id"], "variant": r.variant, "success": success,
                            "region": region.name if region else "",
-                           "line": self._event_line(r, success, region), "gain": gain, "extra": extra})
-            self.db.update_megumi(row["id"], status="idle", dispatch_end=0, dispatch_region="")
+                           "line": self._event_line(r, success, region), "gain": gain, "extra": extra,
+                           "harvest": harvest})
+            self.db.update_megumi(row["id"], status="idle", dispatch_end=0, dispatch_region="", dispatch_event=0)
             # 极点：成功时有很小概率带回隐藏款
             if success and region and region.key == "pole" and self.t.hidden and self.rng.random() < pole_rate:
                 found = self.engine().build(self.rng.choice(self.t.hidden), "SSS")
@@ -674,12 +800,16 @@ class MegumiService:
                 "key": r.key, "name": r.name, "focus": r.focus, "mult": r.mult, "unlock": r.unlock,
                 "open": r.unlock <= succ, "x": r.x, "y": r.y, "homes": homes.get(r.name, []),
             })
+        ev = self.event_region(gid)
+        for r in regions:
+            r["event"] = bool(ev and r["key"] == ev.key)
         locked = [r for r in regions if not r["open"]]
         nxt = min(locked, key=lambda r: r["unlock"]) if locked else None
         return Reply("map", {
             "owner": name, "success": succ, "regions": regions,
             "open_count": len(regions) - len(locked), "total": len(regions),
             "next": {"name": nxt["name"], "need": nxt["unlock"] - succ} if nxt else None,
+            "event": ev.name if ev else "",
         })
 
     # ---------- 对决 ----------
@@ -759,7 +889,10 @@ class MegumiService:
             achs = self.check_achievements(gid, uid)
         elif winner == "defender":
             self.check_achievements(gid, target)
+        # 碾压弱小的对决不计入每日任务（和不给结晶、不计胜场一致）
+        task_lines = [] if (bully and winner == "attacker") else self.task_progress(gid, uid, "duel", 1)
         return Reply("duel", {
+            "tasks": task_lines,
             "attacker": dict(self._brief(mine), owner=name, **sides[0]),
             "defender": dict(self._brief(theirs), owner=target_name, **sides[1]),
             "winner": winner, "reward": win_attacker if winner == "attacker" else win,
@@ -811,6 +944,7 @@ class MegumiService:
         return Reply("report", {
             "day": day, "total": len(rows), "players": len(per), "sss": sss,
             "lucky": lucky if lucky["SSS"] or lucky["SS"] else None, "unlucky": unlucky,
+            "today_event": (ev.name if (ev := self.event_region(gid)) else ""),
         }, at=False)
 
     # ---------- 管理 ----------

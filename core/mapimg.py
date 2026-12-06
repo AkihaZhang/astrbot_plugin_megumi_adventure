@@ -30,6 +30,8 @@ GOLD = (244, 198, 86)
 GOLD_TEXT = (42, 26, 16)
 LOCK = (30, 24, 36)
 LOCK_TEXT = (230, 224, 236)
+EVENT = (120, 210, 120)
+EVENT_TEXT = (20, 50, 20)
 
 
 def _extra_fonts(data_dir: Path | None) -> list[str]:
@@ -78,8 +80,12 @@ def render(data: dict, out_path: str | Path, data_dir: Path | None = None) -> tu
     for i, r in enumerate(regions, start=1):
         x, y = r["x"] * SCALE, r["y"] * SCALE
         bg, fg = (GOLD, GOLD_TEXT) if r["open"] else (LOCK, LOCK_TEXT)
+        if r.get("event"):
+            bg, fg = EVENT, EVENT_TEXT
         if font:
             label = r["name"] if r["open"] else f"{r['name']} · {r['unlock']}"
+            if r.get("event"):
+                label += " · 丰收日"
             box = draw.textbbox((0, 0), label, font=font)
             tw, th = box[2] - box[0], box[3] - box[1]
             pad_x, pad_y = 9, 6
@@ -111,7 +117,10 @@ def legend(data: dict, with_names_on_map: bool) -> str:
     if not with_names_on_map:
         for i, r in enumerate(ordered(data["regions"]), start=1):
             state = "✅" if r["open"] else f"🔒{r['unlock']}"
-            lines.append(f"{i}. {state} {r['name']}（看重{r['focus']}，奖励×{r['mult']:g}）")
+            ev = " 🌾丰收日" if r.get("event") else ""
+            lines.append(f"{i}. {state} {r['name']}{ev}（看重{r['focus']}，奖励×{r['mult']:g}）")
+    if data.get("event"):
+        lines.append(f"🌾 今日丰收日：【{data['event']}】，派遣去那里结晶翻倍")
     if data.get("next"):
         lines.append(f"再成功派遣 {data['next']['need']} 次解锁【{data['next']['name']}】")
     lines.append("派遣：惠惠派遣 #编号 区域名")

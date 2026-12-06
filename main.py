@@ -11,6 +11,7 @@ from astrbot.api.star import Context, Star, StarTools
 
 from .core import cards, render
 from .core.gacha import Templates
+from .core.migrate import migrate_config
 from .core.service import MegumiService, Reply
 from .core.storage import Storage
 
@@ -31,6 +32,7 @@ class MegumiAdventure(Star):
         self._import_legacy_db(db_path)
         self.storage = Storage(db_path, tz=self._tz())
         self.svc = MegumiService(self.storage, self.templates, self._cfg, self._now)
+        self._migrate_config()
         self._lock = asyncio.Lock()
         self._report_task: asyncio.Task | None = None
 
@@ -51,6 +53,25 @@ class MegumiAdventure(Star):
         if not db_path.exists() and legacy.exists():
             shutil.copy2(legacy, db_path)
             logger.info(f"[惠惠] 已从旧版插件导入数据：{legacy}")
+
+    def _migrate_config(self) -> None:
+        changed = migrate_config(self.config, self.storage)
+        if changed:
+            self.config.save_config()
+            logger.info(f"[惠惠] 配置已更新为新默认值：{'；'.join(changed)}")
+
+    def _backup_once_a_day(self) -> None:
+        keep = int(self._cfg("backup_keep_days", 7))
+        if keep <= 0:
+            return
+        folder = self.data_dir / "backups"
+        target = folder / f"megumi-{self._now().date().isoformat()}.db"
+        if target.exists():
+            return
+        self.storage.backup_to(target)
+        for old in sorted(folder.glob("megumi-*.db"))[:-keep]:
+            old.unlink(missing_ok=True)
+        logger.info(f"[惠惠] 已备份数据库：{target.name}")
 
     def _cfg(self, key: str, default):
         value = self.config.get(key, default)
@@ -122,9 +143,13 @@ class MegumiAdventure(Star):
             built = cards.build(reply)
             if built:
                 tmpl, data = built
+                timeout = float(self._cfg("render_timeout", 8) or 0)
                 try:
-                    url = await self.html_render(tmpl, data, options=cards.RENDER_OPTIONS, umo=umo)
+                    coro = self.html_render(tmpl, data, options=cards.RENDER_OPTIONS, umo=umo)
+                    url = await (asyncio.wait_for(coro, timeout) if timeout > 0 else coro)
                     return [Comp.Image.fromURL(url)]
+                except asyncio.TimeoutError:
+                    logger.warning(f"[惠惠] 文转图超过 {timeout:g} 秒，改用文字")
                 except Exception as e:
                     logger.warning(f"[惠惠] 图片渲染失败，改用文字：{e}")
         return [Comp.Plain(render.to_text(reply))]
@@ -357,6 +382,14 @@ class MegumiAdventure(Star):
         uid, _ = self._who(event)
         yield await self._reply(event, await self._call(self.svc.gift, gid, uid, draw_id, targets[0]))
 
+    @filter.regex(r"^惠惠任务$")
+    async def megumi_tasks(self, event: AstrMessageEvent):
+        """每日任务进度"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.tasks, gid, uid, name))
+
     @filter.regex(r"^惠惠成就$")
     async def megumi_achievements(self, event: AstrMessageEvent):
         """成就列表"""
@@ -450,6 +483,8 @@ class MegumiAdventure(Star):
                 yield event.plain_result("用法：惠惠管理 重置次数 @某人")
                 return
             yield await self._reply(event, await self._call(self.svc.reset_today, gid, targets))
+        elif action == "统计":
+            yield await self._reply(event, await self._call(self.svc.stats, gid))
         elif action == "删除":
             draw_id = self._num(" ".join(args[1:]))
             if draw_id is None:
@@ -458,7 +493,7 @@ class MegumiAdventure(Star):
             yield await self._reply(event, await self._call(self.svc.admin_delete, gid, draw_id))
         else:
             yield event.plain_result(
-                "用法：惠惠管理 开启 | 关闭 | 状态 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
+                "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
 
     # ---------- 日报 ----------
 
@@ -473,6 +508,10 @@ class MegumiAdventure(Star):
         while True:
             try:
                 await asyncio.sleep(60)
+                try:
+                    await asyncio.to_thread(self._backup_once_a_day)
+                except Exception as e:
+                    logger.error(f"[惠惠] 数据库备份出错：{e}")
                 if self._cfg("daily_report", True):
                     await self._send_reports()
             except asyncio.CancelledError:

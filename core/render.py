@@ -67,6 +67,7 @@ def draw_extras(d: dict) -> list[str]:
     if d.get("new_lore"):
         out.append(f"📜 解锁档案：{'、'.join(d['new_lore'])}（惠惠档案 {d['result'].variant.removesuffix('惠惠')}）")
     out += _ach_lines(d.get("achievements"))
+    out += d.get("tasks") or []
     if d.get("tip"):
         out.append("💡 " + d["tip"])
     return out
@@ -119,6 +120,7 @@ def multi_summary(d: dict) -> list[str]:
         total = sum(len(lo["fields"]) for lo in d["lore"])
         out.append(f"📜 解锁 {total} 段档案：{'、'.join(names)}（发送「惠惠档案 变体名」查看）")
     out += _ach_lines(d.get("achievements"))
+    out += d.get("tasks") or []
     foot = []
     if d.get("pity_left") is not None:
         foot.append(f"距保底 {d['pity_left']} 抽")
@@ -199,7 +201,8 @@ def _dex(d: dict) -> str:
     out = [f"{d['owner']} 的惠惠图鉴", f"常驻：{d['got']}/{d['all']}", LINE]
     for g in d.get("groups") or [{"region": "", "items": d["regular"]}]:
         marks = "  ".join(("✅" if v["owned"] else "⬜") + v["short"] for v in g["items"])
-        out.append(f"{g['region']}：{marks}" if g["region"] else marks)
+        done = "🏆" if g.get("done") else ""
+        out.append(f"{done}{g['region']}：{marks}" if g["region"] else marks)
     if d["festivals"]:
         out.append(LINE)
         for f in d["festivals"]:
@@ -250,7 +253,8 @@ def _harvest(d: dict) -> str:
         mark = "✅" if e["success"] else "❌"
         extra = "，额外次数 +1" if e["extra"] else ""
         where = f"【{e['region']}】" if e.get("region") else ""
-        out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{extra}）")
+        harvest = "，丰收日翻倍" if e.get("harvest") else ""
+        out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{harvest}{extra}）")
     out.append(LINE)
     out.append(f"共获得 {d['crystals']} 个结晶" + (f"、{d['draws']} 次额外冒险" if d["draws"] else ""))
     if d["still_out"]:
@@ -280,6 +284,7 @@ def _duel(d: dict) -> str:
         else:
             out.append(f"{w['owner']} 的{w['variant']}获胜！获得 {d['reward']} 个结晶。")
     out += _ach_lines(d.get("achievements"))
+    out += d.get("tasks") or []
     return "\n".join(out)
 
 
@@ -296,6 +301,8 @@ def _report(d: dict) -> str:
     if d["unlucky"]:
         u = d["unlucky"]
         out.append(f"🌧 非酋：{u['name']}（{u['n']} 抽没出 SS 以上）")
+    if d.get("today_event"):
+        out.append(f"🌾 今日丰收日：【{d['today_event']}】，派遣去那里结晶翻倍")
     return "\n".join(out)
 
 
@@ -305,7 +312,8 @@ def _map(d: dict) -> str:
     for r in sorted(d["regions"], key=lambda r: r["unlock"]):
         state = "✅" if r["open"] else f"🔒{r['unlock']}"
         homes = f" · 故乡：{'、'.join(r['homes'])}" if r["homes"] else ""
-        out.append(f"{state} {r['name']}（看重{r['focus']}，奖励×{r['mult']:g}）{homes}")
+        ev = " 🌾丰收日" if r.get("event") else ""
+        out.append(f"{state} {r['name']}{ev}（看重{r['focus']}，奖励×{r['mult']:g}）{homes}")
     if d["next"]:
         out.append(LINE)
         out.append(f"再成功派遣 {d['next']['need']} 次解锁【{d['next']['name']}】")
@@ -332,12 +340,14 @@ HELP = """惠惠大陆大冒险 指令
 惠惠派遣 #编号 [区域] / 惠惠收获
 惠惠对决 @某人 [#编号]
 惠惠赠送 #编号 @某人
+惠惠任务 — 每日任务进度
 惠惠成就 / 惠惠称号 名称
 惠惠日报 — 昨日出货
 ━━━━━━━━━━
 管理员：惠惠管理 开启|关闭|状态
 惠惠管理 发放次数|发放结晶 数量 @某人
-惠惠管理 重置次数 @某人 / 删除 #编号"""
+惠惠管理 重置次数 @某人 / 删除 #编号
+惠惠管理 统计 — 本群数据"""
 
 
 def to_text(reply: Reply) -> str:

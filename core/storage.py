@@ -61,6 +61,11 @@ CREATE TABLE IF NOT EXISTS duel_log (
     PRIMARY KEY (group_id, attacker, defender, day)
 );
 
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS group_info (
     group_id         TEXT PRIMARY KEY,
     umo              TEXT NOT NULL DEFAULT '',
@@ -94,6 +99,12 @@ NEW_COLUMNS = [
     ("dex", "best_rank", "INTEGER NOT NULL DEFAULT 0"),  # 1.4：见过的最高评级，用于解锁惠惠档案
     ("player", "fest_pity", "INTEGER NOT NULL DEFAULT 0"),  # 1.5：本次活动连续没出限定的抽数
     ("player", "fest_key", "TEXT NOT NULL DEFAULT ''"),      # 1.5：fest_pity 属于哪一场活动
+    ("player", "task_date", "TEXT NOT NULL DEFAULT ''"),     # 1.6：每日任务
+    ("player", "task_draw", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "task_dispatch", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "task_duel", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "task_done", "TEXT NOT NULL DEFAULT ''"),     # 已领取奖励的任务，逗号分隔
+    ("megumi", "dispatch_event", "INTEGER NOT NULL DEFAULT 0"),  # 1.6：在丰收日出发的派遣
 ]
 
 PLAYER_DEFAULTS = {
@@ -102,10 +113,11 @@ PLAYER_DEFAULTS = {
     "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
     "dispatch_success": 0, "fest_pity": 0, "fest_key": "",
+    "task_date": "", "task_draw": 0, "task_dispatch": 0, "task_duel": 0, "task_done": "",
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
-                 "gifted_at", "dispatch_region"}
+                 "gifted_at", "dispatch_region", "dispatch_event"}
 
 
 class Storage:
@@ -176,6 +188,8 @@ class Storage:
             p["exchange_count"] = 0
         if p["gift_date"] != today:
             p["gift_count"] = 0
+        if p["task_date"] != today:
+            p.update(task_draw=0, task_dispatch=0, task_duel=0, task_done="")
         return p
 
     def update_player(self, gid: str, uid: str, **fields) -> None:
@@ -236,7 +250,7 @@ class Storage:
         return {
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
-            "dispatch_region": r["dispatch_region"],
+            "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
             "result": DrawResult.from_dict(json.loads(r["data_json"])),
         }
 
@@ -390,6 +404,45 @@ class Storage:
                 "SELECT name FROM player WHERE group_id=? AND user_id=?", (gid, uid)
             ).fetchone()
         return (r["name"] if r else "") or uid
+
+    # ---------- 元数据 / 备份 / 统计 ----------
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            r = self._conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return None if r is None else r["value"]
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def backup_to(self, path: str | Path) -> None:
+        """用 SQLite 的在线备份，写入过程中也能得到一致的快照。"""
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            dst = sqlite3.connect(str(path))
+            try:
+                self._conn.backup(dst)
+            finally:
+                dst.close()
+
+    def group_overview(self, gid: str) -> dict:
+        with self._lock:
+            players = self._conn.execute(
+                "SELECT COUNT(*) AS n, COALESCE(SUM(crystals), 0) AS c FROM player WHERE group_id=?", (gid,)
+            ).fetchone()
+            draws = self._conn.execute(
+                "SELECT rarity, COUNT(*) AS n FROM megumi WHERE group_id=? GROUP BY rarity", (gid,)
+            ).fetchall()
+            out = self._conn.execute(
+                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND status='dispatch'", (gid,)
+            ).fetchone()[0]
+        by_rarity = {r["rarity"]: r["n"] for r in draws}
+        return {"players": players["n"], "crystals": players["c"], "held": sum(by_rarity.values()),
+                "by_rarity": by_rarity, "dispatching": out}
 
     # ---------- 群信息 ----------
 
