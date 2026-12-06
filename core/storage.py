@@ -92,6 +92,8 @@ NEW_COLUMNS = [
     ("player", "gift_date", "TEXT NOT NULL DEFAULT ''"),
     ("player", "dispatch_success", "INTEGER NOT NULL DEFAULT 0"),  # 1.3：派遣成功次数，用于解锁区域
     ("dex", "best_rank", "INTEGER NOT NULL DEFAULT 0"),  # 1.4：见过的最高评级，用于解锁惠惠档案
+    ("player", "fest_pity", "INTEGER NOT NULL DEFAULT 0"),  # 1.5：本次活动连续没出限定的抽数
+    ("player", "fest_key", "TEXT NOT NULL DEFAULT ''"),      # 1.5：fest_pity 属于哪一场活动
 ]
 
 PLAYER_DEFAULTS = {
@@ -99,7 +101,7 @@ PLAYER_DEFAULTS = {
     "bonus_draws": 0, "wish": "", "title": "", "no_ss_streak": 0, "total_draws": 0,
     "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
-    "dispatch_success": 0,
+    "dispatch_success": 0, "fest_pity": 0, "fest_key": "",
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",

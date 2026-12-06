@@ -161,6 +161,31 @@ class MegumiAdventure(Star):
             logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.rarity} {r.variant}")
         yield await self._reply(event, reply)
 
+    @filter.regex(r"^(惠惠十连|惠惠大陆大冒险\s*十连)$")
+    async def megumi_ten(self, event: AstrMessageEvent):
+        """十连：一次抽 10 只，至少一只 S 以上"""
+        async for r in self._multi_draw(event, 10, True):
+            yield r
+
+    @filter.regex(r"^惠惠连抽\s*\d*\s*次?$")
+    async def megumi_multi(self, event: AstrMessageEvent):
+        """连抽：把剩余次数一次抽完（最多 10 次），也可以指定次数"""
+        n = self._num(self._text(event)[4:]) or 10
+        async for r in self._multi_draw(event, n, False):
+            yield r
+
+    async def _multi_draw(self, event: AstrMessageEvent, n: int, strict: bool):
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, name = self._who(event)
+        reply = await self._call(self.svc.multi, gid, uid, name, n, strict)
+        if reply.kind == "multi":
+            c = reply.data["counts"]
+            logger.info(f"[惠惠] 群 {gid} 用户 {uid} {reply.data['n']} 连："
+                        + " ".join(f"{k}×{v}" for k, v in c.items() if v))
+        yield await self._reply(event, reply)
+
     @filter.regex(r"^我的惠惠$")
     async def my_megumi(self, event: AstrMessageEvent):
         """查看收藏"""
@@ -402,7 +427,7 @@ class MegumiAdventure(Star):
             self.config.save_config()
             yield event.plain_result("已关闭本群的惠惠大陆大冒险，数据会保留，重新开启后可以继续。")
         elif action == "状态":
-            limit = int(self._cfg("daily_limit", 5))
+            limit = int(self._cfg("daily_limit", 10))
             pity = int(self._cfg("pity_threshold", 50))
             yield event.plain_result(
                 f"本群状态：{'已开启' if enabled else '未开启'}\n"

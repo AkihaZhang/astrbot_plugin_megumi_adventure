@@ -180,6 +180,12 @@ class Templates:
     def unlocked_regions(self, successes: int) -> list[Region]:
         return [r for r in self.regions if r.unlock <= successes]
 
+    def active_festival(self, today: date) -> Festival | None:
+        for f in self.festivals:
+            if f.active(today):
+                return f
+        return None
+
     def wishable(self, today: date) -> list[Variant]:
         """可以许愿的变体：常驻 + 当前开放的节日限定（隐藏款不能许愿）。"""
         return self.variants + self.active_festival_variants(today)
@@ -291,14 +297,19 @@ class GachaEngine:
         return result
 
     def draw(
-        self, pity_count: int = 0, today: date | None = None, wish: Variant | None = None
+        self, pity_count: int = 0, today: date | None = None, wish: Variant | None = None,
+        force_festival: bool = False, min_rarity: str | None = None,
     ) -> DrawResult:
+        """force_festival：限定保底触发，本抽必出当前活动的限定；min_rarity：十连保底的最低评级。"""
         today = today or date.today()
         # 隐藏款：极低概率，出现即 SSS（会重置保底）
         if self.t.hidden and self.hidden_rate > 0 and self.rng.random() < self.hidden_rate:
             return self.build(self.rng.choice(self.t.hidden), "SSS")
         rarity, triggered = self.roll_rarity(pity_count)
-        variant = wish or self.pick_variant(today)
+        if min_rarity and RARITY_RANK[rarity] < RARITY_RANK[min_rarity]:
+            rarity = min_rarity
+        fest = self.t.active_festival_variants(today) if force_festival and self.enable_festival else []
+        variant = wish or (self.rng.choice(fest) if fest else None) or self.pick_variant(today)
         result = self.build(variant, rarity, triggered)
         result.wished = wish is not None
         return result

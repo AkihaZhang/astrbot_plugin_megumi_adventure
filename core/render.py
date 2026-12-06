@@ -58,10 +58,12 @@ def draw_footer(d: dict) -> str:
 
 def draw_extras(d: dict) -> list[str]:
     out = []
+    if d.get("fest_forced"):
+        out.append("🎁 限定保底触发！")
     if d.get("first"):
         out.append("📖 新图鉴！")
     elif d.get("gain"):
-        out.append(f"已经有她了，转化为 {d['gain']} 个爆裂结晶")
+        out.append(f"已经有她了，转化为 {d['gain']} 个惠惠结晶")
     if d.get("new_lore"):
         out.append(f"📜 解锁档案：{'、'.join(d['new_lore'])}（惠惠档案 {d['result'].variant.removesuffix('惠惠')}）")
     out += _ach_lines(d.get("achievements"))
@@ -84,6 +86,64 @@ def _draw(d: dict) -> str:
         out.append(f"「{r.line}」")
     out.append(draw_footer(d))
     out += draw_extras(d)
+    return "\n".join(out)
+
+
+MARK = {"A": "", "S": "✦", "SS": "✦✦", "SSS": "✨"}
+
+
+def _multi_tags(it: dict) -> str:
+    tags = []
+    if it["hidden"]:
+        tags.append("隐藏款")
+    if it["festival"]:
+        tags.append(it["festival"])
+    if it["wished"]:
+        tags.append("心愿")
+    if it["pity"]:
+        tags.append("保底")
+    if it["fest_forced"]:
+        tags.append("限定保底")
+    if it["ten_guard"]:
+        tags.append("十连保底")
+    return f"（{'·'.join(tags)}）" if tags else ""
+
+
+def multi_summary(d: dict) -> list[str]:
+    c = d["counts"]
+    out = [" ".join(f"{r}×{c.get(r, 0)}" for r in reversed(RARITIES))
+           + f" · 新图鉴 {d['new_dex']} · 结晶 +{d['gain']}"]
+    if d.get("lore"):
+        names = [lo["variant"].removesuffix("惠惠") + (f"×{len(lo['fields'])}" if len(lo["fields"]) > 1 else "")
+                 for lo in d["lore"]]
+        total = sum(len(lo["fields"]) for lo in d["lore"])
+        out.append(f"📜 解锁 {total} 段档案：{'、'.join(names)}（发送「惠惠档案 变体名」查看）")
+    out += _ach_lines(d.get("achievements"))
+    foot = []
+    if d.get("pity_left") is not None:
+        foot.append(f"距保底 {d['pity_left']} 抽")
+    if d.get("fest_left") is not None:
+        foot.append(f"距限定保底 {d['fest_left']} 抽")
+    if d.get("remaining") is not None:
+        foot.append(f"今日剩余 {max(d['remaining'], 0)} 次")
+    if d.get("bonus_left"):
+        foot.append(f"额外次数 {d['bonus_left']}")
+    if foot:
+        out.append(" · ".join(foot))
+    if d.get("tip"):
+        out.append("💡 " + d["tip"])
+    return out
+
+
+def _multi(d: dict) -> str:
+    head = "惠惠大陆十连！" if d["ten"] else f"惠惠大陆 {d['n']} 连！"
+    out = [f"🎉 {head}", LINE]
+    for it in d["items"]:
+        mark = MARK.get(it["rarity"], "")
+        note = " 新！" if it["first"] else (f" +{it['gain']}结晶" if it["gain"] else "")
+        out.append(f"[{it['rarity']}{mark}] {it['variant']}{_multi_tags(it)}{note} #{it['id']}")
+    out.append(LINE)
+    out += multi_summary(d)
     return "\n".join(out)
 
 
@@ -162,7 +222,7 @@ def _ranking(d: dict) -> str:
 
 def _bag(d: dict) -> str:
     out = [f"{_name(d['owner'], d['title'])} 的背包", LINE,
-           f"爆裂结晶：{d['crystals']}",
+           f"惠惠结晶：{d['crystals']}",
            "今日剩余：" + ("不限" if d["remaining"] is None else f"{d['remaining']} 次") + f" · 额外次数：{d['bonus']}",
            f"今日兑换：{d['exchange']}（{d['exchange_cost']} 结晶/次）",
            f"今日对决：{d['duel']} · 派遣中：{d['dispatch']}",
@@ -256,12 +316,13 @@ def _map(d: dict) -> str:
 HELP = """惠惠大陆大冒险 指令
 ━━━━━━━━━━
 惠惠大陆大冒险 — 抓一只惠惠
+惠惠十连 / 惠惠连抽 [次数] — 一次抽多只
 我的惠惠 / 惠惠图鉴 / 惠惠排行
 惠惠详情 #编号 — 查看任意一只
 惠惠档案 变体名 — 她的设定（按评级解锁）
 惠惠背包 — 结晶、次数、心愿
 ━━━━━━━━━━
-爆裂结晶玩法
+惠惠结晶玩法
 惠惠兑换 [次数] — 结晶换额外冒险
 惠惠许愿 变体名 — 下一抽必出她
 惠惠重铸 #编号 — 重新随机属性
@@ -308,6 +369,8 @@ def to_text(reply: Reply) -> str:
             return _map(d)
         case "archive":
             return _archive(d)
+        case "multi":
+            return _multi(d)
         case "help":
             return HELP
     return str(d)

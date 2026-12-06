@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .gacha import RARITIES, STAT_NAMES, DrawResult
-from .render import draw_extras, draw_footer
+from .render import draw_extras, draw_footer, multi_summary
 from .service import Reply
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
@@ -124,6 +124,12 @@ body {
         margin: 0.35rem 0; color: rgba(243,236,244,0.88); }
 .lore b { color: #f4c656; font-weight: 700; }
 .lore.locked { opacity: 0.45; }
+.mgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
+.mcell { display: grid; grid-template-columns: 2.4rem 1fr; align-items: center; column-gap: 0.45rem;
+         background: rgba(255,255,255,0.04); border: 0.04rem solid rgba(255,255,255,0.06);
+         border-radius: 0.5rem; padding: 0.38rem 0.5rem; font-size: 0.74rem; }
+.mcell.hi { border-color: rgba(244,198,86,0.6); background: rgba(244,198,86,0.08); }
+.mnote { grid-column: 2; font-size: 0.56rem; color: #f4c656; margin-top: 0.1rem; }
 </style>
 """
 
@@ -272,6 +278,60 @@ MAP_TMPL = BASE_CSS + """
 """
 
 
+MULTI_TMPL = BASE_CSS + """
+<div class="card r-{{ r.rarity }}">
+  <div class="head">
+    <div class="badge">{{ r.rarity }}</div>
+    <div>
+      <div class="kicker">{{ kicker }}</div>
+      <div class="name">{{ r.variant }}</div>
+      {% if tags %}<div class="tags">{% for t in tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>{% endif %}
+    </div>
+  </div>
+  <div class="sec"><div class="mgrid">
+    {% for it in items %}
+    <div class="mcell {{ 'hi' if it.hi }}"><span class="pill p-{{ it.rarity }}">{{ it.rarity }}</span>
+      <span>{{ it.variant }}</span>{% if it.note %}<span class="mnote">{{ it.note }}</span>{% endif %}</div>
+    {% endfor %}
+  </div></div>
+  <div class="sec"><div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div></div>
+  {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
+  <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
+</div>
+"""
+
+
+def _multi_data(d: dict) -> dict:
+    best = d["best"]["result"]
+    data = _megumi_data(best)
+    items = []
+    for it in d["items"]:
+        notes = []
+        if it["first"]:
+            notes.append("新图鉴")
+        elif it["gain"]:
+            notes.append(f"+{it['gain']} 结晶")
+        for flag, label in (("hidden", "隐藏款"), ("wished", "心愿"), ("pity", "保底"),
+                            ("fest_forced", "限定保底"), ("ten_guard", "十连保底")):
+            if it[flag]:
+                notes.append(label)
+        if it["festival"]:
+            notes.append(it["festival"])
+        items.append({"rarity": it["rarity"], "variant": it["variant"], "note": " · ".join(notes),
+                      "hi": it["rarity"] in ("SS", "SSS") or it["festival"] or it["hidden"]})
+    summary = multi_summary(d)
+    clean = lambda t: t.replace("📜 ", "").replace("🏅 ", "").replace("💡 ", "").replace("⭐", "★")
+    extras = [clean(x) for x in summary[1:] if x.startswith(("📜", "🏅", "💡"))]
+    foot = next((x for x in summary[1:] if "距保底" in x or "今日剩余" in x), "")
+    where = f" · {d['best']['region']}" if d["best"].get("region") else ""
+    data.update(
+        kicker=("十连最佳" if d["ten"] else f"{d['n']} 连最佳") + where,
+        items=items, counts=[{"r": r, "n": d["counts"].get(r, 0)} for r in reversed(RARITIES)],
+        extras=extras, foot=foot, owner=d["owner"],
+    )
+    return data
+
+
 def _megumi_data(r: DrawResult) -> dict:
     tags = []
     if r.hidden:
@@ -318,6 +378,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
                                      "total": d["total"], "counts": counts, "top": top}
         case "dex":
             return DEX_TMPL, d
+        case "multi":
+            return MULTI_TMPL, _multi_data(d)
         case "ranking":
             if not d["rows"]:
                 return None

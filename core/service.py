@@ -121,9 +121,9 @@ class MegumiService:
                 "SS": self.cfg_float("rate_ss", 10), "SSS": self.cfg_float("rate_sss", 2),
             },
             pity_threshold=self.cfg_int("pity_threshold", 50),
-            festival_rate=self.cfg_float("festival_rate", 20) / 100,
+            festival_rate=self.cfg_float("festival_rate", 35) / 100,
             enable_festival=bool(self._cfg("enable_festival", True)),
-            hidden_rate=self.cfg_float("hidden_rate", 0.3) / 100,
+            hidden_rate=self.cfg_float("hidden_rate", 0.5) / 100,
             rng=self.rng,
         )
 
@@ -146,7 +146,8 @@ class MegumiService:
 
     # ---------- 抽卡 ----------
 
-    def draw(self, gid: str, uid: str, name: str) -> Reply:
+    def _gate(self, gid: str, uid: str) -> Reply | None:
+        """全群限速和个人冷却。只检查，不记录。"""
         now_m = self.mono()
         rate = self.cfg_int("group_rate_per_minute", 20)
         hits = self._group_hits.setdefault(gid, deque())
@@ -154,24 +155,45 @@ class MegumiService:
             hits.popleft()
         if rate > 0 and len(hits) >= rate:
             return msg("惠惠们忙不过来了，大家稍等一分钟再出发吧。")
-
         cooldown = self.cfg_int("cooldown_seconds", 10)
         last = self._last_draw.get((gid, uid))
         if cooldown > 0 and last is not None and now_m - last < cooldown:
             return msg(f"惠惠们还在休息，{int(cooldown - (now_m - last)) + 1} 秒后再来吧。")
+        return None
 
+    def _pass_gate(self, gid: str, uid: str) -> None:
+        now_m = self.mono()
+        self._group_hits.setdefault(gid, deque()).append(now_m)
+        self._last_draw[(gid, uid)] = now_m
+
+    def _available(self, p: dict) -> int | None:
+        """还能抽几次（今日剩余 + 额外次数）；不限次数时返回 None。"""
+        daily = self.cfg_int("daily_limit", 10)
+        if daily <= 0:
+            return None
+        return max(0, daily - p["today_count"]) + p["bonus_draws"]
+
+    def _out_of_draws(self, p: dict) -> Reply:
+        daily = self.cfg_int("daily_limit", 10)
+        cost = self.cfg_int("exchange_cost", 5)
+        hint = f"\n你有 {p['crystals']} 个惠惠结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
+        return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
+
+    def _draw_one(self, gid: str, uid: str, name: str, eng: GachaEngine, min_rarity: str | None = None) -> dict:
+        """抽一次并结算（扣次数、保底、限定保底、图鉴、档案、结晶、成就）。调用前要确认还有次数。"""
         today = self.today()
+        today_d = self.now().date()
         p = self.db.get_player(gid, uid, today)
-        daily = self.cfg_int("daily_limit", 5)
+        daily = self.cfg_int("daily_limit", 10)
         use_bonus = daily > 0 and p["today_count"] >= daily
-        if use_bonus and p["bonus_draws"] <= 0:
-            cost = self.cfg_int("exchange_cost", 5)
-            hint = f"\n你有 {p['crystals']} 个爆裂结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
-            return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
-
         wish = self.t.find(p["wish"]) if p["wish"] else None
-        eng = self.engine()
-        result = eng.draw(p["pity"], self.now().date(), wish=wish)
+        # 限定保底：活动期内连续 N 抽没出限定，下一抽必出
+        fest = self.t.active_festival(today_d) if bool(self._cfg("enable_festival", True)) else None
+        fest_key = f"{fest.key}-{today_d.year}" if fest else ""
+        fest_pity = p["fest_pity"] if p["fest_key"] == fest_key else 0
+        fest_limit = self.cfg_int("festival_pity", 15)
+        force_fest = bool(fest) and fest_limit > 0 and fest_pity + 1 >= fest_limit and wish is None
+        result = eng.draw(p["pity"], today_d, wish=wish, force_festival=force_fest, min_rarity=min_rarity)
         draw_id = self.db.insert_megumi(gid, uid, result, today)
         old_best = self.db.dex_best(gid, uid, result.variant)
         first = self.db.add_dex(gid, uid, result.variant, result.rank)
@@ -180,25 +202,94 @@ class MegumiService:
         new_count = p["today_count"] + (0 if use_bonus else 1)
         bonus_left = p["bonus_draws"] - (1 if use_bonus else 0)
         new_pity = eng.next_pity(p["pity"], result)
+        if fest:
+            fest_pity = 0 if result.festival else fest_pity + 1
         self.db.update_player(
             gid, uid, name=name, pity=new_pity, last_date=today, today_count=new_count,
             bonus_draws=bonus_left, wish="",
             no_ss_streak=0 if result.rank >= RARITY_RANK["SS"] else p["no_ss_streak"] + 1,
             total_draws=p["total_draws"] + 1, crystals=p["crystals"] + gain,
+            fest_pity=fest_pity if fest else p["fest_pity"], fest_key=fest_key or p["fest_key"],
         )
-        hits.append(now_m)
-        self._last_draw[(gid, uid)] = now_m
         achs = self.check_achievements(gid, uid, result)
         pity_threshold = self.cfg_int("pity_threshold", 50)
-        tip = "新人提示：发送「惠惠帮助」查看结晶、派遣、对决等玩法" if p["total_draws"] == 0 else ""
-        compact = bool(self._cfg("compact_a", True)) and result.rarity == "A" and not achs and not tip
-        return Reply("draw", {
-            "id": draw_id, "result": result, "owner": name, "title": p["title"],
-            "remaining": daily - new_count if daily > 0 else None,
-            "bonus_left": bonus_left, "used_bonus": use_bonus,
+        return {
+            "id": draw_id, "result": result, "first": first, "gain": gain, "new_lore": new_lore,
+            "achievements": achs, "used_bonus": use_bonus, "bonus_left": bonus_left, "title": p["title"],
+            "remaining": daily - new_count if daily > 0 else None, "first_ever": p["total_draws"] == 0,
             "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
-            "first": first, "gain": gain, "achievements": achs, "compact": compact, "tip": tip,
-            "region": self._region_name(result), "new_lore": new_lore,
+            "fest_left": (fest_limit - fest_pity) if fest and fest_limit > 0 else None,
+            "fest_forced": force_fest and result.festival is not None,
+        }
+
+    def draw(self, gid: str, uid: str, name: str) -> Reply:
+        blocked = self._gate(gid, uid)
+        if blocked:
+            return blocked
+        p = self.db.get_player(gid, uid, self.today())
+        avail = self._available(p)
+        if avail is not None and avail <= 0:
+            return self._out_of_draws(p)
+        one = self._draw_one(gid, uid, name, self.engine())
+        self._pass_gate(gid, uid)
+        result = one["result"]
+        tip = "新人提示：发送「惠惠帮助」查看结晶、派遣、对决、十连等玩法" if one["first_ever"] else ""
+        compact = (bool(self._cfg("compact_a", True)) and result.rarity == "A"
+                   and not one["achievements"] and not tip)
+        return Reply("draw", {
+            "id": one["id"], "result": result, "owner": name, "title": one["title"],
+            "remaining": one["remaining"], "bonus_left": one["bonus_left"], "used_bonus": one["used_bonus"],
+            "pity_left": one["pity_left"], "first": one["first"], "gain": one["gain"],
+            "achievements": one["achievements"], "compact": compact, "tip": tip,
+            "region": self._region_name(result), "new_lore": one["new_lore"], "fest_forced": one["fest_forced"],
+        })
+
+    def multi(self, gid: str, uid: str, name: str, n: int, strict: bool) -> Reply:
+        """连抽。strict=True 是十连：次数不够 n 就不抽；否则有几次抽几次（最多 n）。"""
+        blocked = self._gate(gid, uid)
+        if blocked:
+            return blocked
+        n = max(1, min(int(n), 10))
+        p = self.db.get_player(gid, uid, self.today())
+        avail = self._available(p)
+        if avail is not None and avail <= 0:
+            return self._out_of_draws(p)
+        if avail is not None and avail < n:
+            if strict:
+                cost = self.cfg_int("exchange_cost", 5)
+                return msg(f"十连需要 {n} 次冒险，你现在只有 {avail} 次。\n"
+                           f"可以先「惠惠兑换 {n - avail}」（{cost} 结晶/次）补足，或者发送「惠惠连抽」把这 {avail} 次抽完。")
+            n = avail
+        eng = self.engine()
+        ten_guard = strict and n == 10 and bool(self._cfg("ten_pull_guarantee", True))
+        items, achs, lore = [], [], []
+        last = None
+        for i in range(n):
+            need_s = ten_guard and i == n - 1 and all(x["result"].rank == 0 for x in items)
+            one = self._draw_one(gid, uid, name, eng, min_rarity="S" if need_s else None)
+            one["ten_guard"] = need_s
+            items.append(one)
+            achs += one["achievements"]
+            if one["new_lore"]:
+                lore.append({"variant": one["result"].variant, "fields": one["new_lore"]})
+            last = one
+        self._pass_gate(gid, uid)
+        counts = {r: sum(1 for x in items if x["result"].rarity == r) for r in RARITIES}
+        best = max(items, key=lambda x: (x["result"].rank, x["result"].hidden, x["result"].festival is not None))
+        return Reply("multi", {
+            "owner": name, "title": last["title"], "n": n, "ten": strict,
+            "items": [{
+                "id": x["id"], "variant": x["result"].variant, "rarity": x["result"].rarity,
+                "first": x["first"], "gain": x["gain"], "festival": x["result"].festival or "",
+                "hidden": x["result"].hidden, "wished": x["result"].wished,
+                "pity": x["result"].pity_triggered, "fest_forced": x["fest_forced"], "ten_guard": x["ten_guard"],
+            } for x in items],
+            "best": {"id": best["id"], "result": best["result"], "region": self._region_name(best["result"])},
+            "counts": counts, "gain": sum(x["gain"] for x in items),
+            "new_dex": sum(1 for x in items if x["first"]), "lore": lore, "achievements": achs,
+            "remaining": last["remaining"], "bonus_left": last["bonus_left"],
+            "pity_left": last["pity_left"], "fest_left": last["fest_left"],
+            "tip": "新人提示：发送「惠惠帮助」查看结晶、派遣、对决等玩法" if items[0]["first_ever"] else "",
         })
 
     # ---------- 成就 ----------
@@ -358,7 +449,7 @@ class MegumiService:
     def bag(self, gid: str, uid: str, name: str) -> Reply:
         today = self.today()
         p = self.db.get_player(gid, uid, today)
-        daily = self.cfg_int("daily_limit", 5)
+        daily = self.cfg_int("daily_limit", 10)
         ex_max = self.cfg_int("exchange_daily_max", 5)
         pity = self.cfg_int("pity_threshold", 50)
         dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
@@ -393,7 +484,7 @@ class MegumiService:
         self.db.delete_megumi(draw_id)
         self.db.add_crystals(gid, uid, value)
         p = self.db.get_player(gid, uid, self.today())
-        return msg(f"#{draw_id} {r.variant}（{r.rarity}）化作了 {value} 个爆裂结晶。当前结晶：{p['crystals']}")
+        return msg(f"#{draw_id} {r.variant}（{r.rarity}）化作了 {value} 个惠惠结晶。当前结晶：{p['crystals']}")
 
     def exchange(self, gid: str, uid: str, n: int) -> Reply:
         n = max(1, min(int(n or 1), 20))
@@ -438,13 +529,18 @@ class MegumiService:
         if p["wish"]:
             return msg(f"你已经许愿了【{p['wish']}】，下一抽就会实现，先去冒险吧。")
         v = self.t.find(name)
-        if v is None or v not in self.t.wishable(self.now().date()):
-            return msg("找不到这个变体，或者它现在不能许愿（隐藏款不能许愿，节日限定只在活动期间可以）。")
-        cost = self.cfg_int("wish_cost", 20)
+        if v is None:
+            return msg("找不到这个变体，变体名可以在「惠惠图鉴」里查看。")
+        if v.hidden:
+            return msg("隐藏款不能许愿，只能靠缘分（或者去惠惠极点碰碰运气）。")
+        off_season = v.festival is not None and v not in self.t.active_festival_variants(self.now().date())
+        cost = self.cfg_int("wish_cost_offseason", 60) if off_season else self.cfg_int("wish_cost", 20)
         if p["crystals"] < cost:
-            return msg(f"许愿需要 {cost} 个结晶，你只有 {p['crystals']} 个。")
+            extra = "（限定变体在活动期以外许愿更贵）" if off_season else ""
+            return msg(f"许愿【{v.name}】需要 {cost} 个惠惠结晶{extra}，你只有 {p['crystals']} 个。")
         self.db.update_player(gid, uid, wish=v.name, crystals=p["crystals"] - cost)
-        return msg(f"消耗 {cost} 个结晶，向惠惠大陆许愿【{v.name}】。下一次冒险必定遇到她（评级仍然随机）。")
+        note = "（活动期以外的限定许愿）" if off_season else ""
+        return msg(f"消耗 {cost} 个惠惠结晶，向惠惠大陆许愿【{v.name}】{note}。下一次冒险必定遇到她（评级仍然随机）。")
 
     # ---------- 派遣 ----------
 
@@ -533,7 +629,7 @@ class MegumiService:
         before = {x.key for x in self.t.unlocked_regions(p["dispatch_success"])}
         crystals = draws = successes = 0
         events, finds = [], []
-        pole_rate = self.cfg_float("pole_hidden_rate", 3) / 100
+        pole_rate = self.cfg_float("pole_hidden_rate", 5) / 100
         for row in ready:
             r: DrawResult = row["result"]
             region = self.t.region(row.get("dispatch_region") or "north_gate")

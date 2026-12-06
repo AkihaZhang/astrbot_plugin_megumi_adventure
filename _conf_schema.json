@@ -28,8 +28,14 @@
   "daily_limit": {
     "type": "int",
     "description": "每人每日抽卡次数",
-    "hint": "按群分别计算，0 表示不限。用完后会自动使用兑换、派遣得到的额外次数。",
-    "default": 5
+    "hint": "按群分别计算，0 表示不限。默认 10，正好每天一次十连。用完后会自动使用兑换、派遣得到的额外次数。",
+    "default": 10
+  },
+  "ten_pull_guarantee": {
+    "type": "bool",
+    "description": "十连保底：至少一只 S 级以上",
+    "hint": "十连前 9 只都是 A 级时，第 10 只至少是 S 级。",
+    "default": true
   },
   "cooldown_seconds": {
     "type": "int",
@@ -74,7 +80,7 @@
     "type": "float",
     "description": "隐藏款概率（%）",
     "hint": "抽到隐藏款时必定是 SSS。",
-    "default": 0.3
+    "default": 0.5
   },
   "enable_festival": {
     "type": "bool",
@@ -85,7 +91,13 @@
   "festival_rate": {
     "type": "int",
     "description": "节日期间抽到限定变体的概率（%）",
-    "default": 20
+    "default": 35
+  },
+  "festival_pity": {
+    "type": "int",
+    "description": "限定保底抽数",
+    "hint": "活动期内连续 N 抽没出限定，下一抽必出；活动结束清零。0 关闭。",
+    "default": 15
   },
   "exchange_cost": {
     "type": "int",
@@ -103,6 +115,12 @@
     "description": "许愿需要的结晶",
     "default": 20
   },
+  "wish_cost_offseason": {
+    "type": "int",
+    "description": "活动期以外许愿限定变体需要的结晶",
+    "hint": "活动期内许愿限定和常驻一样，按「许愿需要的结晶」计算。",
+    "default": 60
+  },
   "dispatch_hours": {
     "type": "float",
     "description": "派遣冒险时长（小时）",
@@ -116,7 +134,7 @@
   "pole_hidden_rate": {
     "type": "float",
     "description": "极点派遣成功时带回隐藏款的概率（%）",
-    "default": 3
+    "default": 5
   },
   "duel_daily": {
     "type": "int",

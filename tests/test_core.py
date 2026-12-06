@@ -96,8 +96,9 @@ class GachaTest(unittest.TestCase):
         eng = GachaEngine(T, festival_rate=1.0, rng=random.Random(5))
         self.assertIn(eng.pick_variant(XMAS).name, {"圣诞树惠惠", "圣诞惠惠"})
         self.assertIsNone(eng.pick_variant(NORMAL_DAY).festival)
-        self.assertTrue(T.festivals[2].active(date(2026, 11, 1)))
-        self.assertFalse(T.festivals[2].active(date(2026, 11, 3)))
+        self.assertTrue(T.festivals[2].active(date(2026, 11, 7)))   # 万圣节 10/15–11/07
+        self.assertFalse(T.festivals[2].active(date(2026, 11, 8)))
+        self.assertTrue(T.festivals[0].active(date(2026, 12, 1)))   # 圣诞 12/01–12/31
 
     def test_bonus_balance(self):
         """加成规则：常驻和节日总和 +2，隐藏款 +4，单项 -2~+3，只能用五维名字。"""
@@ -165,6 +166,7 @@ class ServiceTest(unittest.TestCase):
         return self.db.get_player(gid, uid, self.svc.today())
 
     def test_draw_limit_bonus_and_groups(self):
+        self.cfg["daily_limit"] = 5
         for _ in range(5):
             self.assertEqual(self.draw().kind, "draw")
         r = self.draw()
@@ -480,6 +482,100 @@ class ServiceTest(unittest.TestCase):
         d = self.draw("u1").data
         self.svc.gift("g1", "u1", d["id"], "u2")
         self.assertEqual(self.db.dex_best("g1", "u2", d["result"].variant), 3)
+
+    ONLY_A = {"rate_a": 1, "rate_s": 0, "rate_ss": 0, "rate_sss": 0}
+
+    def test_ten_pull_basic(self):
+        r = self.svc.multi("g1", "u1", "x", 10, True)
+        self.assertEqual(r.kind, "multi")
+        self.assertEqual(len(r.data["items"]), 10)
+        self.assertEqual(len({it["id"] for it in r.data["items"]}), 10)
+        self.assertEqual(r.data["remaining"], 0)
+        self.assertEqual(self.player()["total_draws"], 10)
+        self.assertEqual(sum(r.data["counts"].values()), 10)
+        txt = render.to_text(r)
+        self.assertIn("惠惠大陆十连", txt)
+        built = cards.build(r)
+        self.assertIsNotNone(built)
+        json.dumps(built[1], ensure_ascii=False)
+        self.assertIn("今天的 10 次冒险已经用完了", self.svc.multi("g1", "u1", "x", 10, True).data["text"])
+
+    def test_ten_pull_guarantee(self):
+        self.cfg.update(pity_threshold=0, **self.ONLY_A)
+        items = self.svc.multi("g1", "u1", "x", 10, True).data["items"]
+        self.assertEqual([it["rarity"] for it in items[:9]], ["A"] * 9)
+        self.assertEqual(items[9]["rarity"], "S")
+        self.assertTrue(items[9]["ten_guard"])
+        self.assertIn("十连保底", render.to_text(Reply("multi", self.svc.multi("g2", "u1", "x", 10, True).data)))
+        self.cfg["ten_pull_guarantee"] = False
+        items = self.svc.multi("g3", "u1", "x", 10, True).data["items"]
+        self.assertEqual([it["rarity"] for it in items], ["A"] * 10)
+        # 连抽（非十连）没有十连保底
+        self.cfg["ten_pull_guarantee"] = True
+        items = self.svc.multi("g4", "u1", "x", 10, False).data["items"]
+        self.assertEqual([it["rarity"] for it in items], ["A"] * 10)
+
+    def test_multi_not_enough_and_partial(self):
+        self.cfg["daily_limit"] = 5
+        r = self.svc.multi("g1", "u1", "x", 10, True)
+        self.assertEqual(r.kind, "msg")
+        self.assertIn("十连需要 10 次", r.data["text"])
+        self.assertIn("惠惠兑换 5", r.data["text"])
+        self.assertEqual(self.player()["total_draws"], 0)  # 不够时一抽都不扣
+        self.db.add_bonus_draws("g1", "u1", 2)
+        r = self.svc.multi("g1", "u1", "x", 10, False)  # 连抽：有几次抽几次
+        self.assertEqual(len(r.data["items"]), 7)
+        self.assertEqual(self.player()["bonus_draws"], 0)
+        r = self.svc.multi("g2", "u1", "x", 3, False)
+        self.assertEqual(len(r.data["items"]), 3)
+
+    def test_multi_one_cooldown_and_pity_per_draw(self):
+        self.cfg.update(cooldown_seconds=10, group_rate_per_minute=2, pity_threshold=5, **self.ONLY_A)
+        self.cfg["ten_pull_guarantee"] = False
+        r = self.svc.multi("g1", "u1", "x", 10, True)
+        self.assertEqual([it["rarity"] for it in r.data["items"]].count("SSS"), 2)  # 第 5、10 抽保底
+        self.assertTrue(r.data["items"][4]["pity"])
+        self.assertIn("秒后", self.svc.draw("g1", "u1", "x").data["text"])  # 一次十连只算一次冷却
+        self.assertEqual(self.draw("u2").kind, "draw")  # 全群限速只占 1 次
+        self.assertIn("忙不过来", self.draw("u3").data["text"])
+
+    def test_festival_pity_and_window(self):
+        self.clock.t = datetime(2026, 12, 5, 12, 0, tzinfo=TZ)  # 圣诞活动期
+        self.cfg.update(daily_limit=0, festival_rate=0, festival_pity=3)
+        got = [self.draw().data for _ in range(6)]
+        fest = [d["result"].festival is not None for d in got]
+        self.assertEqual(fest, [False, False, True, False, False, True])
+        self.assertTrue(got[2]["fest_forced"])
+        self.assertIn("限定保底触发", render.to_text(Reply("draw", got[2])))
+        r = self.svc.multi("g1", "u1", "x", 3, False)
+        self.assertEqual(r.data["fest_left"], 3)
+        # 活动期以外不计数、不触发
+        self.clock.t = datetime(2026, 11, 20, 12, 0, tzinfo=TZ)
+        self.assertTrue(all(self.draw("u9").data["result"].festival is None for _ in range(5)))
+
+    def test_offseason_wish_cost(self):
+        self.clock.t = datetime(2026, 11, 20, 12, 0, tzinfo=TZ)
+        self.db.add_crystals("g1", "u1", 59)
+        r = self.svc.wish("g1", "u1", "圣诞")
+        self.assertIn("需要 60 个惠惠结晶", r.data["text"])
+        self.db.add_crystals("g1", "u1", 1)
+        self.assertIn("活动期以外", self.svc.wish("g1", "u1", "圣诞").data["text"])
+        self.assertEqual(self.player()["crystals"], 0)
+        self.assertEqual(self.draw().data["result"].variant, "圣诞惠惠")
+        # 活动期内许愿限定按普通价格
+        self.clock.t = datetime(2026, 12, 5, 12, 0, tzinfo=TZ)
+        self.db.add_crystals("g1", "u2", 20)
+        self.assertIn("消耗 20 个", self.svc.wish("g1", "u2", "圣诞树").data["text"])
+        self.assertIn("隐藏款不能许愿", self.svc.wish("g1", "u3", "爆裂女神").data["text"])
+
+    def test_crystal_renamed(self):
+        self.cfg["daily_limit"] = 1
+        self.db.add_crystals("g1", "u1", 10)
+        self.draw()
+        self.assertIn("惠惠结晶", self.draw().data["text"])
+        for r in (self.svc.bag("g1", "u1", "x"), Reply("help")):
+            self.assertNotIn("爆裂结晶", render.to_text(r))
+        self.assertIn("惠惠十连", render.HELP)
 
     def test_achievements_and_title(self):
         d = self.draw().data
