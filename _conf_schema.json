@@ -41,8 +41,8 @@
   },
   "compact_a": {
     "type": "bool",
-    "description": "A 级结果只回一行",
-    "hint": "A 级约占六成，开启后可以减少刷屏。",
+    "description": "R 级重复抽到只回一行",
+    "hint": "R 约占六成。开启后 R 级惠惠重复抽到（强化或转化结晶）只回一行，第一次抽到仍然出卡片。",
     "default": true
   },
   "daily_limit": {
@@ -53,8 +53,8 @@
   },
   "ten_pull_guarantee": {
     "type": "bool",
-    "description": "十连保底：至少一只 S 级以上",
-    "hint": "十连前 9 只都是 A 级时，第 10 只至少是 S 级。",
+    "description": "十连保底：至少一只 SR 以上",
+    "hint": "十连前 9 只都是 R 时，第 10 只至少是 SR。",
     "default": true
   },
   "cooldown_seconds": {
@@ -72,34 +72,29 @@
   "pity_threshold": {
     "type": "int",
     "description": "保底抽数",
-    "hint": "N 抽内必出一只 SSS，出了 SSS 后重新计数；0 关闭保底。",
+    "hint": "N 抽内必出一只 SSR，出了 SSR 后重新计数；0 关闭保底。",
     "default": 50
   },
-  "rate_a": {
+  "rate_r": {
     "type": "float",
-    "description": "A 级权重",
-    "hint": "四档权重会自动换算成概率，不必加起来等于 100。",
+    "description": "R 权重",
+    "hint": "三档权重会自动换算成概率，不必加起来等于 100。",
     "default": 60
   },
-  "rate_s": {
+  "rate_sr": {
     "type": "float",
-    "description": "S 级权重",
-    "default": 28
+    "description": "SR 权重",
+    "default": 32
   },
-  "rate_ss": {
+  "rate_ssr": {
     "type": "float",
-    "description": "SS 级权重",
-    "default": 10
-  },
-  "rate_sss": {
-    "type": "float",
-    "description": "SSS 级权重",
-    "default": 2
+    "description": "SSR 权重",
+    "default": 8
   },
   "hidden_rate": {
     "type": "float",
     "description": "隐藏款概率（%）",
-    "hint": "抽到隐藏款时必定是 SSS。",
+    "hint": "隐藏款稀有度是 UR，在抽稀有度之前单独判定。",
     "default": 0.5
   },
   "enable_festival": {
@@ -110,8 +105,9 @@
   },
   "festival_rate": {
     "type": "int",
-    "description": "节日期间抽到限定变体的概率（%）",
-    "default": 35
+    "description": "限定 UP 概率（%）",
+    "default": 50,
+    "hint": "活动期内，抽到某个稀有度、而这一档有当前活动的限定时，有这个概率出限定。"
   },
   "festival_pity": {
     "type": "int",
@@ -130,15 +126,25 @@
     "hint": "0 表示不限。",
     "default": 5
   },
-  "wish_cost": {
+  "wish_cost_r": {
     "type": "int",
-    "description": "许愿需要的结晶",
+    "description": "许愿 R 变体需要的结晶",
+    "default": 10
+  },
+  "wish_cost_sr": {
+    "type": "int",
+    "description": "许愿 SR 变体需要的结晶",
     "default": 20
+  },
+  "wish_cost_ssr": {
+    "type": "int",
+    "description": "许愿 SSR 变体需要的结晶",
+    "default": 60
   },
   "wish_cost_offseason": {
     "type": "int",
     "description": "活动期以外许愿限定变体需要的结晶",
-    "hint": "活动期内许愿限定和常驻一样，按「许愿需要的结晶」计算。",
+    "hint": "活动期内许愿限定和常驻一样按稀有度计价；活动期以外取两者中较高的。",
     "default": 60
   },
   "dispatch_hours": {

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from .gacha import RARITIES, STAT_NAMES, DrawResult
+from .gacha import STAT_NAMES, TIERS, DrawResult
 from .service import Reply
 
 LINE = "━━━━━━━━━━"
-RARITY_MARK = {"A": "", "S": " ✦", "SS": " ✦✦", "SSS": " ✨"}
+TIER_MARK = {"R": "", "SR": " ✦", "SSR": " ✨", "UR": " 🌈"}
 
 
 def _name(owner: str, title: str = "") -> str:
@@ -15,7 +15,7 @@ def _name(owner: str, title: str = "") -> str:
 
 def _body(r: DrawResult) -> list[str]:
     lines = [
-        f"评级：{r.rarity}{RARITY_MARK.get(r.rarity, '')}",
+        f"稀有度：{r.tier}{TIER_MARK.get(r.tier, '')} · 强化：{r.level}",
         "  ".join(f"{k} {r.stats.get(k, 0)}" for k in STAT_NAMES),
     ]
     if r.personality:
@@ -56,14 +56,24 @@ def draw_footer(d: dict) -> str:
     return " · ".join(parts)
 
 
+def outcome_line(d: dict) -> str:
+    """这一抽的结果：新获得 / 强化 / 满级转化结晶。"""
+    r: DrawResult = d["result"]
+    match d.get("outcome"):
+        case "enhance":
+            unlocked = f"，解锁{'、'.join(d['unlocked'])}" if d.get("unlocked") else ""
+            return f"⬆ 已经有她了，强化 {d['from_level']} → {r.level}：五维各 +1{unlocked}"
+        case "max":
+            return f"她已经强化到满级 {r.level}，这次转化为 {d['gain']} 个惠惠结晶"
+    return "📖 新图鉴！" if d.get("first") else ""
+
+
 def draw_extras(d: dict) -> list[str]:
     out = []
     if d.get("fest_forced"):
         out.append("🎁 限定保底触发！")
-    if d.get("first"):
-        out.append("📖 新图鉴！")
-    elif d.get("gain"):
-        out.append(f"已经有她了，转化为 {d['gain']} 个惠惠结晶")
+    if line := outcome_line(d):
+        out.append(line)
     if d.get("new_lore"):
         out.append(f"📜 解锁档案：{'、'.join(d['new_lore'])}（惠惠档案 {d['result'].variant.removesuffix('惠惠')}）")
     out += _ach_lines(d.get("achievements"))
@@ -75,14 +85,21 @@ def draw_extras(d: dict) -> list[str]:
 
 def _draw(d: dict) -> str:
     r: DrawResult = d["result"]
+    again = d.get("outcome") in ("enhance", "max")
     if d.get("compact"):
-        stats = " ".join(f"{k[0]}{r.stats.get(k, 0)}" for k in STAT_NAMES)
         where = f"在【{d['region']}】" if d.get("region") else ""
-        line = f"{where}抓到了【{r.variant}】{_tags(r)}A · {stats} · {draw_footer(d)}"
-        extra = draw_extras(d)
+        if d.get("outcome") == "enhance":
+            state = f"强化 {d['from_level']}→{r.level}"
+        elif d.get("outcome") == "max":
+            state = f"已满级，+{d['gain']} 结晶"
+        else:
+            state = f"强化 {r.level}"
+        line = f"{where}{'又遇到了' if again else '抓到了'} {r.tier}【{r.variant}】{_tags(r)}· {state} · {draw_footer(d)}"
+        extra = [e for e in draw_extras(d) if not e.startswith(("⬆", "她已经强化到满级"))]
         return line + (" · " + "；".join(extra) if extra else "")
     where = f"你在【{d['region']}】" if d.get("region") else "你从惠惠大陆"
-    out = [f"{where}抓到了【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
+    verb = "又遇到了" if again else "抓到了"
+    out = [f"{where}{verb} {r.tier}【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
     if r.line:
         out.append(f"「{r.line}」")
     out.append(draw_footer(d))
@@ -90,7 +107,16 @@ def _draw(d: dict) -> str:
     return "\n".join(out)
 
 
-MARK = {"A": "", "S": "✦", "SS": "✦✦", "SSS": "✨"}
+MARK = {"R": "", "SR": "✦", "SSR": "✨", "UR": "🌈"}
+
+
+def multi_note(it: dict) -> str:
+    match it.get("outcome"):
+        case "enhance":
+            return f"强化→{it['level']}"
+        case "max":
+            return f"满级 +{it['gain']}结晶"
+    return "新！" if it["first"] else "新获得"
 
 
 def _multi_tags(it: dict) -> str:
@@ -112,8 +138,8 @@ def _multi_tags(it: dict) -> str:
 
 def multi_summary(d: dict) -> list[str]:
     c = d["counts"]
-    out = [" ".join(f"{r}×{c.get(r, 0)}" for r in reversed(RARITIES))
-           + f" · 新图鉴 {d['new_dex']} · 结晶 +{d['gain']}"]
+    out = [" ".join(f"{t}×{c.get(t, 0)}" for t in reversed(TIERS) if t != "UR" or c.get(t))
+           + f" · 新图鉴 {d['new_dex']} · 强化 {d.get('enhanced', 0)} 次" + (f" · 结晶 +{d['gain']}" if d["gain"] else "")]
     if d.get("lore"):
         names = [lo["variant"].removesuffix("惠惠") + (f"×{len(lo['fields'])}" if len(lo["fields"]) > 1 else "")
                  for lo in d["lore"]]
@@ -141,9 +167,8 @@ def _multi(d: dict) -> str:
     head = "惠惠大陆十连！" if d["ten"] else f"惠惠大陆 {d['n']} 连！"
     out = [f"🎉 {head}", LINE]
     for it in d["items"]:
-        mark = MARK.get(it["rarity"], "")
-        note = " 新！" if it["first"] else (f" +{it['gain']}结晶" if it["gain"] else "")
-        out.append(f"[{it['rarity']}{mark}] {it['variant']}{_multi_tags(it)}{note} #{it['id']}")
+        mark = MARK.get(it["tier"], "")
+        out.append(f"[{it['tier']}{mark}] {it['variant']}{_multi_tags(it)} {multi_note(it)} #{it['id']}")
     out.append(LINE)
     out += multi_summary(d)
     return "\n".join(out)
@@ -170,29 +195,29 @@ def _lore_lines(items: list[dict] | None) -> list[str]:
         return []
     out = [LINE + " 档案"]
     for it in items:
-        out.append(f"【{it['field']}】" + (it["text"] if it["unlocked"] else f"🔒 {it['need']} 级解锁"))
+        out.append(f"【{it['field']}】" + (it["text"] if it["unlocked"] else f"🔒 强化到 {it['need']} 解锁"))
     return out
 
 
 def _archive(d: dict) -> str:
-    out = [f"📜 惠惠档案 ·【{d['variant']}】", f"你见过的最高评级：{d['best']}"]
+    out = [f"📜 惠惠档案 · {d.get('tier', '')}【{d['variant']}】", f"你的她强化到过的最高等级：{d['best']}"]
     out += _lore_lines(d["items"])
     locked = [it for it in d["items"] if not it["unlocked"]]
     if locked:
-        out.append(f"抓到 {locked[0]['need']} 级的她，就能解锁下一段档案。")
+        out.append(f"把她强化到 {locked[0]['need']}（重复抽到她就会强化），就能解锁下一段档案。")
     return "\n".join(out)
 
 
 def _collection(d: dict) -> str:
     if not d["total"]:
         return "你还没有惠惠，发送「惠惠大陆大冒险」出发吧！"
-    summary = " / ".join(f"{r} ×{d['counts'].get(r, 0)}" for r in reversed(RARITIES))
+    summary = " / ".join(f"{t} ×{d['counts'].get(t, 0)}" for t in reversed(TIERS))
     out = [f"{_name(d['owner'], d['title'])} 的惠惠（共 {d['total']} 只）", summary, LINE]
     for it in d["items"]:
         status = f"  [{it['status']}]" if it["status"] else ""
-        out.append(f"#{it['id']} [{it['rarity']}] {it['variant']}{status}")
+        out.append(f"#{it['id']} [{it['tier']}·{it['level']}] {it['variant']}{status}")
     if d["total"] > len(d["items"]):
-        out.append(f"……仅显示评级最高的 {len(d['items'])} 只")
+        out.append(f"……仅显示稀有度最高的 {len(d['items'])} 只")
     out.append("「惠惠详情 #编号」看属性 ·「惠惠背包」看结晶")
     return "\n".join(out)
 
@@ -200,7 +225,8 @@ def _collection(d: dict) -> str:
 def _dex(d: dict) -> str:
     out = [f"{d['owner']} 的惠惠图鉴", f"常驻：{d['got']}/{d['all']}", LINE]
     for g in d.get("groups") or [{"region": "", "items": d["regular"]}]:
-        marks = "  ".join(("✅" if v["owned"] else "⬜") + v["short"] for v in g["items"])
+        marks = "  ".join(("✅" if v["owned"] else "⬜") + v["short"] + ("" if v.get("tier", "R") == "R" else f"[{v['tier']}]")
+                          for v in g["items"])
         done = "🏆" if g.get("done") else ""
         out.append(f"{done}{g['region']}：{marks}" if g["region"] else marks)
     if d["festivals"]:
@@ -218,8 +244,8 @@ def _ranking(d: dict) -> str:
         return "本群还没有人抓到惠惠。"
     out = ["惠惠大陆冒险排行", LINE]
     for i, r in enumerate(d["rows"], 1):
-        out.append(f"{i}. {_name(r['name'] or r['user_id'], r['title'])}  SSS×{r['sss']}"
-                   f"  图鉴 {r['kinds']}  持有 {r['total']}")
+        out.append(f"{i}. {_name(r['name'] or r['user_id'], r['title'])}  SSR {r['ssr']} 种"
+                   f"  图鉴 {r['kinds']}  满强化 {r['maxed']}")
     return "\n".join(out)
 
 
@@ -231,7 +257,7 @@ def _bag(d: dict) -> str:
            f"今日对决：{d['duel']} · 派遣中：{d['dispatch']}",
            f"大陆探索：{d.get('explore', '-')} 个区域"]
     if d["pity_left"] is not None:
-        out.append(f"距保底：{d['pity_left']} 抽")
+        out.append(f"距保底：{d['pity_left']} 抽（必出 SSR）")
     if d["wish"]:
         out.append(f"心愿：{d['wish']}（下一抽实现）")
     return "\n".join(out)
@@ -260,7 +286,12 @@ def _harvest(d: dict) -> str:
     if d["still_out"]:
         out.append(f"还有 {d['still_out']} 只在冒险中")
     for f in d.get("finds") or []:
-        out.append(f"🌌 在极点发现了传说中的【{f['variant']}】！她跟着回来了（#{f['id']}）")
+        if f.get("outcome") == "enhance":
+            out.append(f"🌌 在极点又见到了传说中的 UR【{f['variant']}】，#{f['id']} 强化到了 {f['level']}！")
+        elif f.get("outcome") == "max":
+            out.append(f"🌌 在极点又见到了传说中的 UR【{f['variant']}】，她已满级，带回 {f['gain']} 个结晶")
+        else:
+            out.append(f"🌌 在极点发现了传说中的 UR【{f['variant']}】！她跟着回来了（#{f['id']}）")
     for name in d.get("unlocked") or []:
         out.append(f"🗺 新区域解锁：【{name}】")
     out += _ach_lines(d.get("achievements"))
@@ -272,7 +303,7 @@ def _duel(d: dict) -> str:
 
     def side(s: dict) -> str:
         notes = f"（{'，'.join(s['notes'])}）" if s["notes"] else ""
-        return f"{s['owner']} 的 #{s['id']} {s['variant']}[{s['rarity']}]  战力 {s['power']}{notes}"
+        return f"{s['owner']} 的 #{s['id']} {s['variant']}[{s['tier']}·{s['level']}]  战力 {s['power']}{notes}"
 
     out = ["⚔ 惠惠对决", LINE, side(a), "VS", side(b), LINE]
     if d["winner"] is None:
@@ -291,16 +322,20 @@ def _duel(d: dict) -> str:
 def _report(d: dict) -> str:
     out = [f"📜 惠惠大陆日报 {d['day']}", LINE,
            f"昨日共 {d['players']} 人冒险 {d['total']} 次"]
-    if d["sss"]:
-        out.append("SSS 出货：" + "、".join(f"{s['name']}（{s['variant']}）" for s in d["sss"]))
+    if d["ssr"]:
+        out.append("SSR 出货：" + "、".join(
+            f"{s['name']}（{'UR ' if s['tier'] == 'UR' else ''}{s['variant']}"
+            + (f"×{s['n']}" if s.get("n", 1) > 1 else "") + "）" for s in d["ssr"]))
     else:
-        out.append("昨日无人出 SSS")
+        out.append("昨日无人出 SSR")
+    if d.get("maxed"):
+        out.append("⬆ 强化到 SSS：" + "、".join(f"{s['name']}（{s['variant']}）" for s in d["maxed"]))
     if d["lucky"]:
         u = d["lucky"]
-        out.append(f"🌟 欧皇：{u['name']}（SSS×{u['SSS']} SS×{u['SS']}）")
+        out.append(f"🌟 欧皇：{u['name']}（SSR×{u['SSR']} SR×{u['SR']}）")
     if d["unlucky"]:
         u = d["unlucky"]
-        out.append(f"🌧 非酋：{u['name']}（{u['n']} 抽没出 SS 以上）")
+        out.append(f"🌧 非酋：{u['name']}（{u['n']} 抽没出 SSR）")
     if d.get("today_event"):
         out.append(f"🌾 今日丰收日：【{d['today_event']}】，派遣去那里结晶翻倍")
     return "\n".join(out)
@@ -327,8 +362,12 @@ HELP = """惠惠大陆大冒险 指令
 惠惠十连 / 惠惠连抽 [次数] — 一次抽多只
 我的惠惠 / 惠惠图鉴 / 惠惠排行
 惠惠详情 #编号 — 查看任意一只
-惠惠档案 变体名 — 她的设定（按评级解锁）
+惠惠档案 变体名 — 她的设定（按强化等级解锁）
 惠惠背包 — 结晶、次数、心愿
+━━━━━━━━━━
+稀有度 R / SR / SSR / UR：每种惠惠固定
+强化 A → S → SS → SSS：重复抽到同一只就强化一级，
+五维各 +1，依次解锁性格、好感度、爆裂值和档案
 ━━━━━━━━━━
 惠惠结晶玩法
 惠惠兑换 [次数] — 结晶换额外冒险

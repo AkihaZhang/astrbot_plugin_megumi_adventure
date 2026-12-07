@@ -1,7 +1,7 @@
 """用 Pillow 在本地画卡片，不依赖远端文转图服务。
 
 数据沿用 cards.build() 准备好的模板数据，外观照着 cards.py 里的 HTML 卡片：
-同样的配色、圆角、评级颜色。每张卡先「空跑」一遍量出高度，再真正画出来。
+同样的配色、圆角、稀有度颜色。每张卡先「空跑」一遍量出高度，再真正画出来。
 字体用插件自带的思源黑体常用字子集（resources/fonts，SIL OFL 1.1）。
 """
 
@@ -26,12 +26,14 @@ CARD_MID = (28, 20, 35)        # 半透明颜色混合时用的近似底色
 TEXT = (243, 236, 244)
 GOLD = (244, 198, 86)
 DARK_TEXT = (26, 18, 32)
+# 稀有度配色：R 蓝、SR 紫、SSR 金、UR 粉紫
 ACCENT = {
-    "A": ((154, 163, 181), (109, 118, 137)),
-    "S": ((90, 160, 240), (52, 102, 200)),
-    "SS": ((184, 124, 242), (123, 63, 207)),
-    "SSS": ((244, 198, 86), (228, 106, 58)),
+    "R": ((90, 160, 240), (52, 102, 200)),
+    "SR": ((184, 124, 242), (123, 63, 207)),
+    "SSR": ((244, 198, 86), (228, 106, 58)),
+    "UR": ((255, 120, 170), (130, 90, 255)),
 }
+GRADIENT_TIERS = ("SSR", "UR")
 
 
 def rem(x: float) -> int:
@@ -156,13 +158,13 @@ class Painter:
 # ---------- 通用部件 ----------
 
 def card_frame(p: Painter, height: int, ac):
-    """卡片底：纵向渐变 + 评级颜色描边。"""
+    """卡片底：纵向渐变 + 稀有度颜色描边。"""
     p.grad_rect((M, M, W - M, M + height), rem(0.9), CARD_TOP, CARD_BOTTOM, "v")
     p.rect((M, M, W - M, M + height), rem(0.9), outline=mix(ac[0], 0.55), width=3)
 
 
 def header_band(p: Painter, y0, y1, ac):
-    """卡片顶部的评级色横带：左边深、往右淡出到卡片底色；上方两角跟随卡片圆角。"""
+    """卡片顶部的稀有度色横带：左边深、往右淡出到卡片底色；上方两角跟随卡片圆角。"""
     if p.dry:
         return
     w, h = W - 2 * M - 4, round(y1 - y0)
@@ -175,7 +177,7 @@ def header_band(p: Painter, y0, y1, ac):
 
 def badge(p: Painter, x, y, rarity, size=None):
     s = size or rem(3.6)
-    ac = ACCENT.get(rarity, ACCENT["A"])
+    ac = ACCENT.get(rarity, ACCENT["R"])
     p.grad_rect((x, y, x + s, y + s), rem(0.8), ac[0], ac[1], "d")
     fs = rem(1.6) if len(rarity) <= 2 else rem(1.35)
     p.text(x + s / 2, y + s / 2, rarity, fs, DARK_TEXT, bold=True, anchor="mm")
@@ -194,8 +196,8 @@ def tag(p: Painter, x, y, label, ac) -> float:
 def pill(p: Painter, x, y, rarity, w=None, h=None):
     w = w or rem(2.4)
     h = h or rem(1.0)
-    ac = ACCENT.get(rarity, ACCENT["A"])
-    if rarity == "SSS":
+    ac = ACCENT.get(rarity, ACCENT["R"])
+    if rarity in GRADIENT_TIERS:
         p.grad_rect((x, y, x + w, y + h), rem(0.3), ac[0], ac[1], "h")
     else:
         p.rect((x, y, x + w, y + h), rem(0.3), fill=ac[0])
@@ -230,7 +232,7 @@ def footer(p: Painter, y, left: str, right: str) -> int:
 
 
 def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None) -> int:
-    """卡片头：评级徽章 + 小字 + 大标题 + 标签。返回下一块的起始 y。"""
+    """卡片头：稀有度徽章 + 小字 + 大标题 + 标签。返回下一块的起始 y。"""
     pad_top, pad_x = rem(1.0), rem(1.1)
     x = M + pad_x
     has_badge = rarity is not None
@@ -310,16 +312,16 @@ def traits_block(p: Painter, y, data) -> int:
     if r.get("personality"):
         h = trait_box(p, x0, y, mid - gap / 2, "性格", r["personality"])
     else:
-        h = trait_box(p, x0, y, mid - gap / 2, "性格", "S 级解锁", locked=True)
+        h = trait_box(p, x0, y, mid - gap / 2, "性格", "强化到 S 解锁", locked=True)
     if r.get("affection") is not None:
         trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", f"{r['affection']}% / {r['courage']}%")
     else:
-        trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", "SS 级解锁", locked=True)
+        trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", "强化到 SS 解锁", locked=True)
     y += h + gap
     if r.get("burst") is not None:
         y += trait_box(p, x0, y, x1, "爆裂值", "", burst=(data.get("burst_tier", ""), r["burst"]))
     else:
-        y += trait_box(p, x0, y, x1, "爆裂值", "SSS 级解锁", locked=True)
+        y += trait_box(p, x0, y, x1, "爆裂值", "强化到 SSS 解锁", locked=True)
     y += rem(0.8)
     p.line(y)
     return y
@@ -347,7 +349,7 @@ def lore_block(p: Painter, y, lore) -> int:
     y += round(fs * 1.9)
     label_w = rem(5.0)
     for it in lore:
-        text = it["text"] if it["unlocked"] else f"{it['need']} 级解锁"
+        text = it["text"] if it["unlocked"] else f"强化到 {it['need']} 解锁"
         color = mix(TEXT, 0.88) if it["unlocked"] else mix(TEXT, 0.4)
         p.text(M + pad_x, y, it["field"], fs, GOLD if it["unlocked"] else mix(GOLD, 0.45), bold=True)
         lines = p.wrap(text, fs, W - 2 * M - 2 * pad_x - label_w)
@@ -360,8 +362,8 @@ def lore_block(p: Painter, y, lore) -> int:
 
 def megumi_card(p: Painter, d: dict) -> int:
     r = d["r"]
-    ac = ACCENT.get(r["rarity"], ACCENT["A"])
-    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["rarity"])
+    ac = ACCENT.get(r["tier"], ACCENT["R"])
+    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"])
     y = stats_block(p, y, d, ac)
     y = traits_block(p, y, d)
     y = quote_block(p, y, r.get("line"))
@@ -389,8 +391,8 @@ def counts_block(p: Painter, y, counts) -> int:
 
 def multi_card(p: Painter, d: dict) -> int:
     r = d["r"]
-    ac = ACCENT.get(r["rarity"], ACCENT["A"])
-    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["rarity"])
+    ac = ACCENT.get(r["tier"], ACCENT["R"])
+    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"])
     pad_x, gap = rem(1.1), rem(0.4)
     x0, x1 = M + pad_x, W - M - pad_x
     cw = (x1 - x0 - gap) / 2
@@ -404,7 +406,7 @@ def multi_card(p: Painter, d: dict) -> int:
             hi = bool(it.get("hi"))
             p.rect((cx, y, cx + cw, y + ch), rem(0.5), fill=mix(GOLD, 0.08) if hi else mix((255, 255, 255), 0.04),
                    outline=mix(GOLD, 0.6) if hi else mix((255, 255, 255), 0.06), width=2)
-            pill(p, cx + rem(0.5), y + rem(0.3), it["rarity"])
+            pill(p, cx + rem(0.5), y + rem(0.3), it["tier"])
             nx = cx + rem(0.5) + rem(2.4) + rem(0.45)
             p.text(nx, y + rem(0.8), p.fit(it["variant"], rem(0.74), cx + cw - nx - rem(0.4)),
                    rem(0.74), TEXT, anchor="lm")
@@ -422,7 +424,7 @@ def multi_card(p: Painter, d: dict) -> int:
 # ---------- 收藏 ----------
 
 def collection_card(p: Painter, d: dict) -> int:
-    ac = ACCENT.get(d.get("top", "A"), ACCENT["A"])
+    ac = ACCENT.get(d.get("top", "R"), ACCENT["R"])
     name = (f"【{d['title']}】" if d.get("title") else "") + d["owner"]
     y = header(p, M, ac, "我的惠惠", name, extra=rem(3.25))
     counts_block(p, y - rem(0.9) - rem(2.95), d["counts"])
@@ -432,19 +434,22 @@ def collection_card(p: Painter, d: dict) -> int:
         h = rem(1.45)
         cy = y + h / 2
         p.text(M + pad_x, cy, f"#{it['id']}", rem(0.68), mix(TEXT, 0.5), anchor="lm")
-        pill(p, M + pad_x + rem(2.6), cy - rem(0.5), it["rarity"])
+        pill(p, M + pad_x + rem(2.6), cy - rem(0.5), it["tier"])
         status = it.get("status") or ""
         sw = p.width(status, rem(0.68))
         name_x = M + pad_x + rem(2.6) + rem(2.4) + rem(0.5)
-        p.text(name_x, cy, p.fit(it["variant"], rem(0.8), W - M - pad_x - sw - rem(0.5) - name_x),
-               rem(0.8), TEXT, anchor="lm")
+        lv = f"强化 {it['level']}"
+        lw = p.width(lv, rem(0.62))
+        nw = p.text(name_x, cy, p.fit(it["variant"], rem(0.8), W - M - pad_x - sw - lw - rem(1.0) - name_x),
+                    rem(0.8), TEXT, anchor="lm")
+        p.text(name_x + nw + rem(0.4), cy, lv, rem(0.62), ACCENT.get(it["tier"], ACCENT["R"])[0], anchor="lm")
         if status:
             p.text(W - M - pad_x, cy, status, rem(0.68), mix(TEXT, 0.5), anchor="rm")
         y += h
         p.line(y, M + pad_x, W - M - pad_x, mix((255, 255, 255), 0.05))
     y += rem(0.5)
     total = d["total"]
-    left = f"共 {total} 只" + (f"，显示评级最高的 {len(d['items'])} 只" if total > len(d["items"]) else "")
+    left = f"共 {total} 只" + (f"，显示稀有度最高的 {len(d['items'])} 只" if total > len(d["items"]) else "")
     y = footer(p, y, left, "惠惠详情 #编号")
     return y - M
 
@@ -460,17 +465,25 @@ def grid_cells(p: Painter, y, items, label_key, ac, cols=4) -> int:
         cx = x0 + (i % cols) * (cw + gap)
         cy = y + (i // cols) * (ch + gap)
         on = it["owned"]
+        tc = ACCENT.get(it.get("tier", ""), ac)  # 已拥有的格子按稀有度上色
         p.rect((cx, cy, cx + cw, cy + ch), rem(0.45),
-               fill=mix(ac[0], 0.18) if on else mix((255, 255, 255), 0.03),
-               outline=mix(ac[0], 0.55) if on else mix((255, 255, 255), 0.1), width=2)
-        label = p.fit(it[label_key], rem(0.7), cw - rem(0.4))
-        p.text(cx + cw / 2, cy + ch / 2, label, rem(0.7), TEXT if on else mix(TEXT, 0.3), anchor="mm")
+               fill=mix(tc[0], 0.18) if on else mix((255, 255, 255), 0.03),
+               outline=mix(tc[0], 0.55) if on else mix((255, 255, 255), 0.1), width=2)
+        tier = it.get("tier", "")
+        tw = p.width(tier, rem(0.5), True) if tier else 0
+        label = p.fit(it[label_key], rem(0.7), cw - tw - rem(0.8))
+        lw = p.width(label, rem(0.7))
+        lx = cx + (cw - lw - (tw + rem(0.25) if tier else 0)) / 2
+        p.text(lx, cy + ch / 2, label, rem(0.7), TEXT if on else mix(TEXT, 0.3), anchor="lm")
+        if tier:
+            p.text(lx + lw + rem(0.25), cy + ch / 2, tier, rem(0.5), mix(tc[0], 1.0 if on else 0.35), bold=True,
+                   anchor="lm")
     rows = (len(items) + cols - 1) // cols
     return y + rows * ch + max(0, rows - 1) * gap
 
 
 def dex_card(p: Painter, d: dict) -> int:
-    ac = ACCENT["SS"]
+    ac = ACCENT["SR"]
     y = header(p, M, ac, "惠惠图鉴", d["owner"], extra=rem(1.9))
     # 进度条画在标题下面
     pad_x = rem(1.1)
@@ -497,12 +510,12 @@ def dex_card(p: Painter, d: dict) -> int:
 # ---------- 排行 ----------
 
 def rank_card(p: Painter, d: dict) -> int:
-    ac = ACCENT["SSS"]
+    ac = ACCENT["SSR"]
     y = header(p, M, ac, "本群排行", "惠惠大陆冒险榜")
     pad_x = rem(1.1)
     cols = [W - M - pad_x - rem(2.6) * k - rem(1.3) for k in (2, 1, 0)]  # 三列数字的中心
     y += rem(0.6)
-    for x, label in zip(cols, ("SSS", "图鉴", "持有")):
+    for x, label in zip(cols, ("SSR", "图鉴", "满强化")):
         p.text(x, y + rem(0.5), label, rem(0.6), mix(TEXT, 0.45), anchor="mm")
     y += rem(1.1)
     for i, r in enumerate(d["rows"], start=1):
@@ -514,7 +527,7 @@ def rank_card(p: Painter, d: dict) -> int:
             x += p.text(x, cy, f"【{r['title']}】", rem(0.66), GOLD, anchor="lm") + rem(0.15)
         name = p.fit(r.get("name") or r.get("user_id", ""), rem(0.8), cols[0] - rem(1.6) - x)
         p.text(x, cy, name, rem(0.8), TEXT, anchor="lm")
-        for cx, key in zip(cols, ("sss", "kinds", "total")):
+        for cx, key in zip(cols, ("ssr", "kinds", "maxed")):
             p.text(cx, cy, str(r[key]), rem(0.8), TEXT, bold=True, anchor="mm")
         y += h
         p.line(y, M + pad_x, W - M - pad_x, mix((255, 255, 255), 0.05))
@@ -543,8 +556,8 @@ def render(reply: Reply, quality: int = 88) -> bytes | None:
         return None
     height = paint(Painter(None), data)                      # 空跑量高度
     p = Painter(height + 2 * M)
-    card_frame(p, height, ACCENT.get(data.get("r", {}).get("rarity") or data.get("top") or
-                                     ("SS" if tmpl is cards.DEX_TMPL else "SSS"), ACCENT["A"]))
+    card_frame(p, height, ACCENT.get(data.get("r", {}).get("tier") or data.get("top") or
+                                     ("SR" if tmpl is cards.DEX_TMPL else "SSR"), ACCENT["R"]))
     paint(p, data)
     buf = io.BytesIO()
     p.im.save(buf, "JPEG", quality=quality, optimize=True)

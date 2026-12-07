@@ -14,16 +14,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .gacha import RARITIES, RARITY_RANK, TOP_BURST_TIER, DrawResult, GachaEngine, Region, Templates, short_name
+from .gacha import (LEVEL_RANK, LEVELS, ROLL_TIERS, TIER_RANK, TIERS, TOP_BURST_TIER, DrawResult, GachaEngine,
+                    Region, Templates, short_name)
 from .storage import Storage
 
-RARITIES_BY_RANK = {i: r for i, r in enumerate(RARITIES)}
+LEVELS_BY_RANK = dict(enumerate(LEVELS))
 
-# 重复变体转化 / 分解获得的结晶
-CRYSTAL_VALUE = {"A": 1, "S": 3, "SS": 10, "SSS": 30}
-REROLL_COST = {"A": 2, "S": 5, "SS": 15, "SSS": 40}
-DISPATCH_BONUS = {"A": 0, "S": 2, "SS": 5, "SSS": 10}
-DUEL_RARITY_POWER = {"A": 0, "S": 3, "SS": 6, "SSS": 10}
+# 已经强化到 SSS 后再抽到同一变体转化的结晶；分解时按 ×(强化等级+1) 返还
+CRYSTAL_VALUE = {"R": 3, "SR": 8, "SSR": 25, "UR": 50}
+REROLL_COST = {"R": 3, "SR": 8, "SSR": 20, "UR": 40}
+DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
+DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
+WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 60)}
+UNLUCKY_STREAK = 40
 # 性格克制环：每个性格克制下一个，最后一个克制第一个
 COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
                 "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
@@ -39,13 +42,14 @@ class Achievement:
 
 ACHIEVEMENTS = [
     Achievement("first_draw", "初入大陆", "第一次抓到惠惠", 5),
-    Achievement("first_sss", "爆裂觉醒", "第一次抓到 SSS", 20),
+    Achievement("first_ssr", "金光闪闪", "第一次抓到 SSR", 10),
+    Achievement("first_sss", "爆裂觉醒", "把一只惠惠强化到 SSS", 20),
     Achievement("dex_10", "小有收藏", "图鉴集齐 10 种常驻", 15),
     Achievement("dex_all", "图鉴大师", "集齐全部常驻变体", 100),
     Achievement("festival", "节日限定", "抓到任意节日限定", 10),
     Achievement("hidden", "传说遭遇", "抓到隐藏款", 50),
-    Achievement("unlucky_30", "非酋认证", "连续 30 抽没出 SS 以上", 20),
-    Achievement("lucky_double", "欧皇降临", "一天内抓到 2 只 SSS", 30),
+    Achievement("unlucky_30", "非酋认证", f"连续 {UNLUCKY_STREAK} 抽没出 SSR", 20),
+    Achievement("lucky_double", "欧皇降临", "一天内抽到 2 次 SSR", 30),
     Achievement("burst_star", "爆裂之极", "拥有爆裂值 ⭐爆裂 档的惠惠", 30),
     Achievement("draws_100", "百抽老手", "累计抽卡 100 次", 20),
     Achievement("duel_10", "决斗者", "对决胜利 10 次", 20),
@@ -134,16 +138,19 @@ class MegumiService:
     def engine(self) -> GachaEngine:
         return GachaEngine(
             self.t,
-            weights={
-                "A": self.cfg_float("rate_a", 60), "S": self.cfg_float("rate_s", 28),
-                "SS": self.cfg_float("rate_ss", 10), "SSS": self.cfg_float("rate_sss", 2),
-            },
+            weights={"R": self.cfg_float("rate_r", 60), "SR": self.cfg_float("rate_sr", 32),
+                     "SSR": self.cfg_float("rate_ssr", 8)},
             pity_threshold=self.cfg_int("pity_threshold", 50),
-            festival_rate=self.cfg_float("festival_rate", 35) / 100,
+            festival_rate=self.cfg_float("festival_rate", 50) / 100,
             enable_festival=bool(self._cfg("enable_festival", True)),
             hidden_rate=self.cfg_float("hidden_rate", 0.5) / 100,
             rng=self.rng,
         )
+
+    def sync_tiers(self) -> int:
+        """启动时调用：按 templates.json 同步每只惠惠的稀有度（改了分档也不用迁移数据）。"""
+        tiers = {v.name: v.tier for v in self.t.variants + self.t.all_festival_variants() + self.t.hidden}
+        return self.db.sync_tiers(tiers)
 
     def _own_idle(self, gid: str, uid: str, draw_id: int, action: str) -> tuple[dict | None, Reply | None]:
         row = self.db.get_megumi(gid, draw_id)
@@ -160,7 +167,7 @@ class MegumiService:
     @staticmethod
     def _brief(row: dict) -> dict:
         r: DrawResult = row["result"]
-        return {"id": row["id"], "variant": r.variant, "rarity": r.rarity}
+        return {"id": row["id"], "variant": r.variant, "tier": r.tier, "level": r.level}
 
     # ---------- 抽卡 ----------
 
@@ -197,8 +204,38 @@ class MegumiService:
         hint = f"\n你有 {p['crystals']} 个惠惠结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
         return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
 
-    def _draw_one(self, gid: str, uid: str, name: str, eng: GachaEngine, min_rarity: str | None = None) -> dict:
-        """抽一次并结算（扣次数、保底、限定保底、图鉴、档案、结晶、成就）。调用前要确认还有次数。"""
+    def _acquire(self, gid: str, uid: str, drawn: DrawResult, today: str, eng: GachaEngine,
+                 log: bool = True) -> dict:
+        """把抽到的惠惠收下：没有就新增（强化等级 A）；已有就给等级最高、还没满级的那只强化一级；
+        全都 SSS 了就转化成结晶。"""
+        owned = self.db.owned_variant(gid, uid, drawn.variant)
+        target = next((x for x in owned if not x["result"].maxed), None)
+        unlocked, from_level, gain = [], None, 0
+        if not owned:
+            outcome, draw_id, final = "new", self.db.insert_megumi(gid, uid, drawn, today), drawn
+        elif target is not None:
+            outcome, draw_id = "enhance", target["id"]
+            from_level = target["result"].level
+            final, unlocked = eng.enhance(target["result"])
+            self.db.update_megumi(draw_id, result=final)
+        else:
+            outcome, draw_id, final = "max", owned[0]["id"], owned[0]["result"]
+            gain = CRYSTAL_VALUE.get(final.tier, 3)
+            self.db.add_crystals(gid, uid, gain)
+        if log:
+            self.db.log_draw(gid, uid, today, final, outcome)
+        # 下面这些只用于这次显示，不存
+        final.pity_triggered, final.wished = drawn.pity_triggered, drawn.wished
+        if outcome != "new":
+            final.line = drawn.line
+        old_best = self.db.dex_best(gid, uid, drawn.variant)
+        first = self.db.add_dex(gid, uid, drawn.variant, final.rank)
+        return {"id": draw_id, "result": final, "outcome": outcome, "from_level": from_level,
+                "unlocked": unlocked, "first": first, "gain": gain,
+                "new_lore": self.t.new_lore(drawn.variant, old_best, final.rank)}
+
+    def _draw_one(self, gid: str, uid: str, name: str, eng: GachaEngine, min_tier: str | None = None) -> dict:
+        """抽一次并结算（扣次数、保底、限定保底、强化、图鉴、档案、结晶、成就）。调用前要确认还有次数。"""
         today = self.today()
         today_d = self.now().date()
         p = self.db.get_player(gid, uid, today)
@@ -211,34 +248,30 @@ class MegumiService:
         fest_pity = p["fest_pity"] if p["fest_key"] == fest_key else 0
         fest_limit = self.cfg_int("festival_pity", 15)
         force_fest = bool(fest) and fest_limit > 0 and fest_pity + 1 >= fest_limit and wish is None
-        result = eng.draw(p["pity"], today_d, wish=wish, force_festival=force_fest, min_rarity=min_rarity)
-        draw_id = self.db.insert_megumi(gid, uid, result, today)
-        old_best = self.db.dex_best(gid, uid, result.variant)
-        first = self.db.add_dex(gid, uid, result.variant, result.rank)
-        new_lore = self.t.new_lore(result.variant, old_best, result.rank)
-        gain = 0 if first else CRYSTAL_VALUE[result.rarity]
+        drawn = eng.draw(p["pity"], today_d, wish=wish, force_festival=force_fest, min_tier=min_tier)
+        got = self._acquire(gid, uid, drawn, today, eng)
         new_count = p["today_count"] + (0 if use_bonus else 1)
         bonus_left = p["bonus_draws"] - (1 if use_bonus else 0)
-        new_pity = eng.next_pity(p["pity"], result)
+        new_pity = eng.next_pity(p["pity"], drawn)
         if fest:
-            fest_pity = 0 if result.festival else fest_pity + 1
+            fest_pity = 0 if drawn.festival else fest_pity + 1
+        p = self.db.get_player(gid, uid, today)  # 满级转化可能刚加过结晶
         self.db.update_player(
             gid, uid, name=name, pity=new_pity, last_date=today, today_count=new_count,
             bonus_draws=bonus_left, wish="",
-            no_ss_streak=0 if result.rank >= RARITY_RANK["SS"] else p["no_ss_streak"] + 1,
-            total_draws=p["total_draws"] + 1, crystals=p["crystals"] + gain,
+            no_ss_streak=0 if drawn.tier_rank >= TIER_RANK["SSR"] else p["no_ss_streak"] + 1,
+            total_draws=p["total_draws"] + 1,
             fest_pity=fest_pity if fest else p["fest_pity"], fest_key=fest_key or p["fest_key"],
         )
-        achs = self.check_achievements(gid, uid, result)
+        achs = self.check_achievements(gid, uid, got["result"])
         pity_threshold = self.cfg_int("pity_threshold", 50)
-        return {
-            "id": draw_id, "result": result, "first": first, "gain": gain, "new_lore": new_lore,
+        return dict(got, **{
             "achievements": achs, "used_bonus": use_bonus, "bonus_left": bonus_left, "title": p["title"],
             "remaining": daily - new_count if daily > 0 else None, "first_ever": p["total_draws"] == 0,
             "pity_left": pity_threshold - new_pity if pity_threshold > 0 else None,
             "fest_left": (fest_limit - fest_pity) if fest and fest_limit > 0 else None,
-            "fest_forced": force_fest and result.festival is not None,
-        }
+            "fest_forced": force_fest and drawn.festival is not None,
+        })
 
     def draw(self, gid: str, uid: str, name: str) -> Reply:
         blocked = self._gate(gid, uid)
@@ -253,12 +286,13 @@ class MegumiService:
         task_lines = self.task_progress(gid, uid, "draw", 1)
         result = one["result"]
         tip = "新人提示：发送「惠惠帮助」查看结晶、派遣、对决、十连等玩法" if one["first_ever"] else ""
-        compact = (bool(self._cfg("compact_a", True)) and result.rarity == "A"
+        compact = (bool(self._cfg("compact_a", True)) and result.tier == "R" and not one["first"]
                    and not one["achievements"] and not tip and not task_lines)
         return Reply("draw", {
             "id": one["id"], "result": result, "owner": name, "title": one["title"],
             "remaining": one["remaining"], "bonus_left": one["bonus_left"], "used_bonus": one["used_bonus"],
             "pity_left": one["pity_left"], "first": one["first"], "gain": one["gain"],
+            "outcome": one["outcome"], "from_level": one["from_level"], "unlocked": one["unlocked"],
             "achievements": one["achievements"], "compact": compact, "tip": tip,
             "region": self._region_name(result), "new_lore": one["new_lore"], "fest_forced": one["fest_forced"],
             "tasks": task_lines,
@@ -285,22 +319,28 @@ class MegumiService:
         items, achs, lore = [], [], []
         last = None
         for i in range(n):
-            need_s = ten_guard and i == n - 1 and all(x["result"].rank == 0 for x in items)
-            one = self._draw_one(gid, uid, name, eng, min_rarity="S" if need_s else None)
-            one["ten_guard"] = need_s
+            need_sr = ten_guard and i == n - 1 and all(x["result"].tier == "R" for x in items)
+            one = self._draw_one(gid, uid, name, eng, min_tier="SR" if need_sr else None)
+            one["ten_guard"] = need_sr
             items.append(one)
             achs += one["achievements"]
             if one["new_lore"]:
-                lore.append({"variant": one["result"].variant, "fields": one["new_lore"]})
+                same = next((x for x in lore if x["variant"] == one["result"].variant), None)
+                if same:
+                    same["fields"] += one["new_lore"]
+                else:
+                    lore.append({"variant": one["result"].variant, "fields": list(one["new_lore"])})
             last = one
         self._pass_gate(gid, uid)
         task_lines = self.task_progress(gid, uid, "draw", n)
-        counts = {r: sum(1 for x in items if x["result"].rarity == r) for r in RARITIES}
-        best = max(items, key=lambda x: (x["result"].rank, x["result"].hidden, x["result"].festival is not None))
+        counts = {t: sum(1 for x in items if x["result"].tier == t) for t in TIERS}
+        best = max(items, key=lambda x: (x["result"].tier_rank, x["outcome"] == "new", x["result"].rank,
+                                         x["result"].festival is not None))
         return Reply("multi", {
             "owner": name, "title": last["title"], "n": n, "ten": strict,
             "items": [{
-                "id": x["id"], "variant": x["result"].variant, "rarity": x["result"].rarity,
+                "id": x["id"], "variant": x["result"].variant, "tier": x["result"].tier, "level": x["result"].level,
+                "outcome": x["outcome"], "from_level": x["from_level"],
                 "first": x["first"], "gain": x["gain"], "festival": x["result"].festival or "",
                 "hidden": x["result"].hidden, "wished": x["result"].wished,
                 "pity": x["result"].pity_triggered, "fest_forced": x["fest_forced"], "ten_guard": x["ten_guard"],
@@ -308,6 +348,7 @@ class MegumiService:
             "best": {"id": best["id"], "result": best["result"], "region": self._region_name(best["result"])},
             "counts": counts, "gain": sum(x["gain"] for x in items),
             "new_dex": sum(1 for x in items if x["first"]), "lore": lore, "achievements": achs,
+            "enhanced": sum(1 for x in items if x["outcome"] == "enhance"),
             "remaining": last["remaining"], "bonus_left": last["bonus_left"],
             "pity_left": last["pity_left"], "fest_left": last["fest_left"],
             "tip": "新人提示：发送「惠惠帮助」查看结晶、派遣、对决等玩法" if items[0]["first_ever"] else "",
@@ -327,6 +368,8 @@ class MegumiService:
         regular = {v.name for v in self.t.variants}
         fest = {v.name for v in self.t.all_festival_variants()}
         hidden = {v.name for v in self.t.hidden}
+        ssr = {v.name for v in self.t.variants + self.t.all_festival_variants() + self.t.hidden
+               if TIER_RANK[v.tier] >= TIER_RANK["SSR"]}
         holds = None
 
         def held() -> list[DrawResult]:
@@ -339,9 +382,10 @@ class MegumiService:
             match key:
                 case "first_draw":
                     return p["total_draws"] >= 1
+                case "first_ssr":
+                    return bool(dex & ssr)
                 case "first_sss":
-                    return (result is not None and result.rarity == "SSS") or any(
-                        r.rarity == "SSS" for r in held())
+                    return (result is not None and result.maxed) or any(r.maxed for r in held())
                 case "dex_10":
                     return len(dex & regular) >= 10
                 case "dex_all":
@@ -351,9 +395,9 @@ class MegumiService:
                 case "hidden":
                     return bool(dex & hidden)
                 case "unlucky_30":
-                    return p["no_ss_streak"] >= 30
+                    return p["no_ss_streak"] >= UNLUCKY_STREAK
                 case "lucky_double":
-                    return self.db.sss_drawn_on(gid, uid, today) >= 2
+                    return self.db.ssr_drawn_on(gid, uid, today) >= 2
                 case "burst_star":
                     return (result is not None and result.burst_tier == TOP_BURST_TIER) or any(
                         r.burst_tier == TOP_BURST_TIER for r in held())
@@ -461,17 +505,20 @@ class MegumiService:
         total_w = sum(weights.values()) or 1
         lines = ["📊 惠惠大陆统计（本群）", "━━━━━━━━━━"]
         if rows:
-            c = {r: sum(1 for x in rows if x["rarity"] == r) for r in RARITIES}
+            c = {t: sum(1 for x in rows if x["tier"] == t) for t in TIERS}
             n = len(rows)
             players = len({x["user_id"] for x in rows})
-            lines.append(f"今日：{players} 人冒险 {n} 次")
+            enh = sum(1 for x in rows if x["outcome"] == "enhance")
+            lines.append(f"今日：{players} 人冒险 {n} 次（其中 {enh} 次重复抽到用来强化）")
             lines.append("今日出率：" + " ".join(
-                f"{r} {c[r] * 100 / n:.0f}%（设定 {weights[r] * 100 / total_w:.0f}%）" for r in reversed(RARITIES)))
+                f"{t} {c[t] * 100 / n:.0f}%（设定 {weights[t] * 100 / total_w:.0f}%）" for t in reversed(ROLL_TIERS)))
+            if c["UR"]:
+                lines.append(f"今日 UR：{c['UR']} 次")
         else:
             lines.append("今日还没有人冒险")
-        held = ov["by_rarity"]
+        held = ov["by_tier"]
         lines.append(f"玩家 {ov['players']} 人 · 持有惠惠 {ov['held']} 只（"
-                     + " ".join(f"{r}×{held.get(r, 0)}" for r in reversed(RARITIES)) + "）")
+                     + " ".join(f"{t}×{held.get(t, 0)}" for t in reversed(TIERS)) + f"），强化满级 {ov['maxed']} 只")
         avg = ov["crystals"] / ov["players"] if ov["players"] else 0
         lines.append(f"惠惠结晶：全群 {ov['crystals']} 个，人均 {avg:.1f}")
         lines.append(f"派遣中：{ov['dispatching']} 只")
@@ -493,7 +540,7 @@ class MegumiService:
 
     def collection(self, gid: str, uid: str, name: str) -> Reply:
         rows = self.db.list_user(gid, uid, limit=15)
-        counts = self.db.count_by_rarity(gid, uid)
+        counts = self.db.count_by_tier(gid, uid)
         p = self.db.get_player(gid, uid, self.today())
         now_ts = int(self.now().timestamp())
         items = [dict(self._brief(r), status=self._status_label(r, now_ts)) for r in rows]
@@ -504,9 +551,9 @@ class MegumiService:
 
     def dex(self, gid: str, uid: str, name: str) -> Reply:
         owned = self.db.dex(gid, uid)
-        regular = [{"name": v.name, "short": short_name(v.name), "owned": v.name in owned}
+        regular = [{"name": v.name, "short": short_name(v.name), "owned": v.name in owned, "tier": v.tier}
                    for v in self.t.variants]
-        festivals = [{"name": f.name, "items": [{"name": v.name, "owned": v.name in owned}
+        festivals = [{"name": f.name, "items": [{"name": v.name, "owned": v.name in owned, "tier": v.tier}
                                                  for v in f.variants]} for f in self.t.festivals]
         hidden = [{"name": v.name if v.name in owned else "？？？", "owned": v.name in owned}
                   for v in self.t.hidden]
@@ -540,7 +587,7 @@ class MegumiService:
         })
 
     def archive(self, gid: str, uid: str, name: str) -> Reply:
-        """惠惠档案：按自己见过的最高评级解锁设定。"""
+        """惠惠档案：按自己的她强化到过的最高等级解锁设定。"""
         v = self.t.find(name)
         if v is None:
             return msg("惠惠大陆上没有这位惠惠。变体名可以在「惠惠图鉴」里查看。")
@@ -553,7 +600,7 @@ class MegumiService:
         if not items:
             return msg(f"{v.name}的档案还在整理中。")
         region = self.t.region(v.region)
-        return Reply("archive", {"variant": v.name, "best": RARITIES_BY_RANK[best], "items": items,
+        return Reply("archive", {"variant": v.name, "tier": v.tier, "best": LEVELS_BY_RANK[best], "items": items,
                                  "region": region.name if region else ""})
 
     def bag(self, gid: str, uid: str, name: str) -> Reply:
@@ -587,14 +634,14 @@ class MegumiService:
         if row.get("gifted_at") and left > 0:
             return msg(f"#{draw_id} 是别人送你的惠惠，收到后要过 {self.cfg_float('gift_lock_days', 7):g} 天才能分解"
                        f"（还剩 {fmt_left(left)}）。")
-        value = CRYSTAL_VALUE[r.rarity]
-        if r.rank >= RARITY_RANK["SS"] and not confirmed:
-            return msg(f"#{draw_id} 是 {r.rarity} 级的{r.variant}，分解后无法恢复，只能得到 {value} 个结晶。\n"
+        value = CRYSTAL_VALUE.get(r.tier, 3) * (r.rank + 1)
+        if (r.tier_rank >= TIER_RANK["SSR"] or r.rank >= LEVEL_RANK["SS"]) and not confirmed:
+            return msg(f"#{draw_id} 是 {r.tier} {r.variant}（强化 {r.level}），分解后无法恢复，只能得到 {value} 个结晶。\n"
                        f"确定要分解请发送「惠惠分解 #{draw_id} 确认」。")
         self.db.delete_megumi(draw_id)
         self.db.add_crystals(gid, uid, value)
         p = self.db.get_player(gid, uid, self.today())
-        return msg(f"#{draw_id} {r.variant}（{r.rarity}）化作了 {value} 个惠惠结晶。当前结晶：{p['crystals']}")
+        return msg(f"#{draw_id} {r.variant}（{r.tier} · 强化 {r.level}）化作了 {value} 个惠惠结晶。当前结晶：{p['crystals']}")
 
     def exchange(self, gid: str, uid: str, n: int) -> Reply:
         n = max(1, min(int(n or 1), 20))
@@ -619,10 +666,10 @@ class MegumiService:
         if err:
             return err
         old: DrawResult = row["result"]
-        cost = REROLL_COST[old.rarity]
+        cost = REROLL_COST.get(old.tier, 3)
         p = self.db.get_player(gid, uid, self.today())
         if p["crystals"] < cost:
-            return msg(f"重铸 {old.rarity} 级惠惠需要 {cost} 个结晶，你只有 {p['crystals']} 个。")
+            return msg(f"重铸 {old.tier} 惠惠需要 {cost} 个结晶，你只有 {p['crystals']} 个。")
         new = self.engine().reroll(old)
         self.db.update_megumi(draw_id, result=new)
         self.db.update_player(gid, uid, crystals=p["crystals"] - cost)
@@ -644,13 +691,17 @@ class MegumiService:
         if v.hidden:
             return msg("隐藏款不能许愿，只能靠缘分（或者去惠惠极点碰碰运气）。")
         off_season = v.festival is not None and v not in self.t.active_festival_variants(self.now().date())
-        cost = self.cfg_int("wish_cost_offseason", 60) if off_season else self.cfg_int("wish_cost", 20)
+        key, default = WISH_COST.get(v.tier, WISH_COST["SSR"])
+        cost = self.cfg_int(key, default)
+        if off_season:
+            cost = max(cost, self.cfg_int("wish_cost_offseason", 60))
         if p["crystals"] < cost:
             extra = "（限定变体在活动期以外许愿更贵）" if off_season else ""
-            return msg(f"许愿【{v.name}】需要 {cost} 个惠惠结晶{extra}，你只有 {p['crystals']} 个。")
+            return msg(f"许愿 {v.tier}【{v.name}】需要 {cost} 个惠惠结晶{extra}，你只有 {p['crystals']} 个。")
         self.db.update_player(gid, uid, wish=v.name, crystals=p["crystals"] - cost)
         note = "（活动期以外的限定许愿）" if off_season else ""
-        return msg(f"消耗 {cost} 个惠惠结晶，向惠惠大陆许愿【{v.name}】{note}。下一次冒险必定遇到她（评级仍然随机）。")
+        return msg(f"消耗 {cost} 个惠惠结晶，向惠惠大陆许愿 {v.tier}【{v.name}】{note}。"
+                   f"下一次冒险必定遇到她（已经有她的话就给她强化一级）。")
 
     # ---------- 派遣 ----------
 
@@ -760,7 +811,7 @@ class MegumiService:
             harvest = success and bool(row.get("dispatch_event"))
             if harvest:
                 mult *= self.cfg_float("harvest_day_mult", 2)
-            gain = round((self.rng.randint(3, 8) + DISPATCH_BONUS[r.rarity]) * mult) if success else 1
+            gain = round((self.rng.randint(3, 8) + DISPATCH_BONUS.get(r.tier, 0) + r.rank) * mult) if success else 1
             extra = 1 if success and self.rng.random() < 0.15 else 0
             crystals += gain
             draws += extra
@@ -772,10 +823,10 @@ class MegumiService:
             self.db.update_megumi(row["id"], status="idle", dispatch_end=0, dispatch_region="", dispatch_event=0)
             # 极点：成功时有很小概率带回隐藏款
             if success and region and region.key == "pole" and self.t.hidden and self.rng.random() < pole_rate:
-                found = self.engine().build(self.rng.choice(self.t.hidden), "SSS")
-                fid = self.db.insert_megumi(gid, uid, found, today)
-                self.db.add_dex(gid, uid, found.variant, found.rank)
-                finds.append({"id": fid, "variant": found.variant})
+                eng = self.engine()
+                got = self._acquire(gid, uid, eng.build(self.rng.choice(self.t.hidden)), today, eng, log=False)
+                finds.append({"id": got["id"], "variant": got["result"].variant, "outcome": got["outcome"],
+                              "level": got["result"].level, "gain": got["gain"]})
         self.db.update_player(
             gid, uid, crystals=p["crystals"] + crystals, bonus_draws=p["bonus_draws"] + draws,
             dispatch_done=p["dispatch_done"] + len(ready),
@@ -816,7 +867,7 @@ class MegumiService:
 
     @staticmethod
     def base_power(r: DrawResult) -> int:
-        return r.stat_total + DUEL_RARITY_POWER[r.rarity]
+        return r.stat_total + DUEL_TIER_POWER.get(r.tier, 0)
 
     def _strongest(self, gid: str, uid: str) -> dict | None:
         rows = self.db.list_user(gid, uid, limit=0, status="idle")
@@ -918,7 +969,7 @@ class MegumiService:
         self.db.add_dex(gid, target, r.variant, r.rank)
         self.db.update_player(gid, target)  # 确保对方有记录
         self.check_achievements(gid, target)
-        reply = msg(f"你把 #{draw_id} {r.variant}（{r.rarity}）送给了 {self.db.player_name(gid, target)}。"
+        reply = msg(f"你把 #{draw_id} {r.variant}（{r.tier} · 强化 {r.level}）送给了 {self.db.player_name(gid, target)}。"
                     f"收到的惠惠 {self.cfg_float('gift_lock_days', 7):g} 天内不能分解。")
         reply.mention = [target]
         return reply
@@ -931,19 +982,26 @@ class MegumiService:
             return None
         per: dict[str, dict] = {}
         for r in rows:
-            u = per.setdefault(r["user_id"], {"name": r["name"] or r["user_id"], "n": 0,
-                                              "SSS": 0, "SS": 0})
+            u = per.setdefault(r["user_id"], {"name": r["name"] or r["user_id"], "n": 0, "SSR": 0, "SR": 0})
             u["n"] += 1
-            if r["rarity"] in ("SS", "SSS"):
-                u[r["rarity"]] += 1
-        sss = [{"name": per[r["user_id"]]["name"], "variant": r["variant"]}
-               for r in rows if r["rarity"] == "SSS"]
-        lucky = max(per.values(), key=lambda u: (u["SSS"], u["SS"], -u["n"]))
-        unlucky_pool = [u for u in per.values() if u["n"] >= 3 and u["SSS"] == 0 and u["SS"] == 0]
+            if r["tier"] in ("SSR", "UR"):
+                u["SSR"] += 1
+            elif r["tier"] == "SR":
+                u["SR"] += 1
+        ssr: dict[tuple, dict] = {}  # 同一个人同一变体合并成一条
+        for r in rows:
+            if r["tier"] in ("SSR", "UR"):
+                key = (r["user_id"], r["variant"])
+                ssr.setdefault(key, {"name": per[r["user_id"]]["name"], "variant": r["variant"],
+                                     "tier": r["tier"], "n": 0})["n"] += 1
+        maxed = [{"name": per[r["user_id"]]["name"], "variant": r["variant"]}
+                 for r in rows if r["outcome"] == "enhance" and r["level"] == LEVELS[-1]]
+        lucky = max(per.values(), key=lambda u: (u["SSR"], u["SR"], -u["n"]))
+        unlucky_pool = [u for u in per.values() if u["n"] >= 10 and u["SSR"] == 0]
         unlucky = max(unlucky_pool, key=lambda u: u["n"], default=None)
         return Reply("report", {
-            "day": day, "total": len(rows), "players": len(per), "sss": sss,
-            "lucky": lucky if lucky["SSS"] or lucky["SS"] else None, "unlucky": unlucky,
+            "day": day, "total": len(rows), "players": len(per), "ssr": list(ssr.values()), "maxed": maxed,
+            "lucky": lucky if lucky["SSR"] else None, "unlucky": unlucky,
             "today_event": (ev.name if (ev := self.event_region(gid)) else ""),
         }, at=False)
 

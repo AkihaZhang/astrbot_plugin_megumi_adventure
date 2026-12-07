@@ -34,6 +34,9 @@ class MegumiAdventure(Star):
         self.storage = Storage(db_path, tz=self._tz())
         self.svc = MegumiService(self.storage, self.templates, self._cfg, self._now)
         self._migrate_config()
+        changed = self.svc.sync_tiers()
+        if changed:
+            logger.info(f"[惠惠] 已按 templates.json 更新 {changed} 只惠惠的稀有度")
         self._lock = asyncio.Lock()
         self._report_task: asyncio.Task | None = None
 
@@ -69,6 +72,8 @@ class MegumiAdventure(Star):
         target = folder / f"megumi-{self._now().date().isoformat()}.db"
         if target.exists():
             return
+        # 顺便清理 60 天以前的抽卡记录（日报、统计只用最近几天）
+        self.storage.prune_draw_log((self._now().date() - timedelta(days=60)).isoformat())
         self.storage.backup_to(target)
         for old in sorted(folder.glob("megumi-*.db"))[:-keep]:
             old.unlink(missing_ok=True)
@@ -211,7 +216,7 @@ class MegumiAdventure(Star):
         reply = await self._call(self.svc.draw, gid, uid, name)
         if reply.kind == "draw":
             r = reply.data["result"]
-            logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.rarity} {r.variant}")
+            logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.tier} {r.variant}（{reply.data['outcome']} → {r.level}）")
         yield await self._reply(event, reply)
 
     @filter.regex(r"^(惠惠十连|惠惠大陆大冒险\s*十连)$")
@@ -275,7 +280,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^惠惠档案")
     async def megumi_archive(self, event: AstrMessageEvent):
-        """惠惠档案 变体名：按见过的最高评级解锁设定"""
+        """惠惠档案 变体名：按强化到过的最高等级解锁设定"""
         if not (gid := self._gid(event)):
             return
         name = self._text(event)[4:].strip()
@@ -493,9 +498,9 @@ class MegumiAdventure(Star):
             yield event.plain_result(
                 f"本群状态：{'已开启' if enabled else '未开启'}\n"
                 f"每日次数：{limit if limit > 0 else '不限'} · 冷却 {self._cfg('cooldown_seconds', 10)} 秒\n"
-                f"保底：{f'{pity} 抽内必出 SSS' if pity > 0 else '关闭'}\n"
-                f"概率权重 A/S/SS/SSS：{self._cfg('rate_a', 60)}/{self._cfg('rate_s', 28)}/"
-                f"{self._cfg('rate_ss', 10)}/{self._cfg('rate_sss', 2)}\n"
+                f"保底：{f'{pity} 抽内必出 SSR' if pity > 0 else '关闭'}\n"
+                f"稀有度权重 R/SR/SSR：{self._cfg('rate_r', 60)}/{self._cfg('rate_sr', 32)}/{self._cfg('rate_ssr', 8)}"
+                f" · 隐藏款 UR {self._cfg('hidden_rate', 0.5)}%\n"
                 f"出图模式：{self._render_label()} · "
                 f"日报：{self._cfg('daily_report_time', '09:00') if self._cfg('daily_report', True) else '关闭'}\n"
                 f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"

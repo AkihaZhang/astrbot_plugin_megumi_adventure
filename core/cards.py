@@ -10,8 +10,8 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 
-from .gacha import RARITIES, STAT_NAMES, DrawResult
-from .render import draw_extras, draw_footer, multi_summary
+from .gacha import STAT_NAMES, TIERS, DrawResult
+from .render import draw_extras, draw_footer, multi_note, multi_summary
 from .service import Reply
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
@@ -43,10 +43,10 @@ body {
   border: 0.08rem solid rgba(var(--ac-rgb), 0.55);
   box-shadow: 0 0 1.6rem rgba(var(--ac-rgb), 0.25);
 }
-.r-A   { --ac: #9aa3b5; --ac2: #6d7689; --ac-rgb: 154,163,181; --ac2-rgb: 109,118,137; }
-.r-S   { --ac: #5aa0f0; --ac2: #3466c8; --ac-rgb: 90,160,240; --ac2-rgb: 52,102,200; }
-.r-SS  { --ac: #b87cf2; --ac2: #7b3fcf; --ac-rgb: 184,124,242; --ac2-rgb: 123,63,207; }
-.r-SSS { --ac: #f4c656; --ac2: #e46a3a; --ac-rgb: 244,198,86; --ac2-rgb: 228,106,58; }
+.r-R   { --ac: #5aa0f0; --ac2: #3466c8; --ac-rgb: 90,160,240; --ac2-rgb: 52,102,200; }
+.r-SR  { --ac: #b87cf2; --ac2: #7b3fcf; --ac-rgb: 184,124,242; --ac2-rgb: 123,63,207; }
+.r-SSR { --ac: #f4c656; --ac2: #e46a3a; --ac-rgb: 244,198,86; --ac2-rgb: 228,106,58; }
+.r-UR  { --ac: #ff78aa; --ac2: #825aff; --ac-rgb: 255,120,170; --ac2-rgb: 130,90,255; }
 .head {
   display: flex; align-items: center; gap: 0.9rem; padding: 1rem 1.1rem 0.9rem;
   background: linear-gradient(100deg, rgba(var(--ac2-rgb), 0.45), transparent 75%);
@@ -98,8 +98,11 @@ body {
 }
 .list .row:last-child { border-bottom: none; }
 .pill { font-size: 0.6rem; font-weight: 800; text-align: center; padding: 0.12rem 0; border-radius: 0.3rem; color: #1a1220; }
-.p-A { background: #9aa3b5; } .p-S { background: #5aa0f0; } .p-SS { background: #b87cf2; }
-.p-SSS { background: linear-gradient(135deg, #f4c656, #e46a3a); }
+.p-R { background: #5aa0f0; } .p-SR { background: #b87cf2; }
+.p-SSR { background: linear-gradient(135deg, #f4c656, #e46a3a); }
+.p-UR { background: linear-gradient(135deg, #ff78aa, #825aff); }
+.lv { font-size: 0.62rem; color: var(--ac); margin-left: 0.35rem; }
+.cell .t { font-size: 0.5rem; margin-left: 0.2rem; opacity: 0.8; }
 .muted { color: rgba(243,236,244,0.5); font-size: 0.68rem; }
 .counts { display: flex; gap: 0.5rem; margin-top: 0.4rem; }
 .count { flex: 1; text-align: center; background: rgba(255,255,255,0.04); border-radius: 0.5rem; padding: 0.35rem 0; }
@@ -134,9 +137,9 @@ body {
 """
 
 MEGUMI_TMPL = BASE_CSS + """
-<div class="card r-{{ r.rarity }}">
+<div class="card r-{{ r.tier }}">
   <div class="head">
-    <div class="badge">{{ r.rarity }}</div>
+    <div class="badge">{{ r.tier }}</div>
     <div>
       <div class="kicker">{{ kicker }}</div>
       <div class="name">{{ r.variant }}</div>
@@ -152,26 +155,26 @@ MEGUMI_TMPL = BASE_CSS + """
     {% if r.personality %}
       <div class="trait"><div class="k">性格</div><div class="v">{{ r.personality }}</div></div>
     {% else %}
-      <div class="trait locked"><div class="k">性格</div><div class="v">S 级解锁</div></div>
+      <div class="trait locked"><div class="k">性格</div><div class="v">强化到 S 解锁</div></div>
     {% endif %}
     {% if r.affection is not none %}
       <div class="trait"><div class="k">好感度 / 胆量</div><div class="v">{{ r.affection }}% / {{ r.courage }}%</div></div>
     {% else %}
-      <div class="trait locked"><div class="k">好感度 / 胆量</div><div class="v">SS 级解锁</div></div>
+      <div class="trait locked"><div class="k">好感度 / 胆量</div><div class="v">强化到 SS 解锁</div></div>
     {% endif %}
     {% if r.burst is not none %}
       <div class="trait wide"><div class="k">爆裂值</div>
         <div class="burst"><b>{{ r.burst }}</b><span>{{ burst_tier }}</span></div>
         <div class="meter"><i style="width: {{ r.burst }}%"></i></div></div>
     {% else %}
-      <div class="trait wide locked"><div class="k">爆裂值</div><div class="v">SSS 级解锁</div></div>
+      <div class="trait wide locked"><div class="k">爆裂值</div><div class="v">强化到 SSS 解锁</div></div>
     {% endif %}
   </div>
   {% if r.line %}<div class="quote">「{{ r.line }}」</div>{% endif %}
   {% if lore %}<div class="sec">
     <div class="subhead">档案</div>
     {% for it in lore %}<div class="lore {{ '' if it.unlocked else 'locked' }}"><b>{{ it.field }}</b>
-      <span>{% if it.unlocked %}{{ it.text }}{% else %}{{ it.need }} 级解锁{% endif %}</span></div>{% endfor %}
+      <span>{% if it.unlocked %}{{ it.text }}{% else %}强化到 {{ it.need }} 解锁{% endif %}</span></div>{% endfor %}
   </div>{% endif %}
   {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
   <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
@@ -187,16 +190,16 @@ COLLECTION_TMPL = BASE_CSS + """
   </div></div>
   <div class="sec list">
     {% for it in items %}
-    <div class="row"><span class="muted">#{{ it.id }}</span><span class="pill p-{{ it.rarity }}">{{ it.rarity }}</span>
-      <span>{{ it.variant }}</span><span class="muted">{{ it.status }}</span></div>
+    <div class="row"><span class="muted">#{{ it.id }}</span><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
+      <span>{{ it.variant }}<span class="lv">强化 {{ it.level }}</span></span><span class="muted">{{ it.status }}</span></div>
     {% endfor %}
   </div>
-  <div class="foot"><span>共 {{ total }} 只{% if total > items|length %}，显示评级最高的 {{ items|length }} 只{% endif %}</span><span>惠惠详情 #编号</span></div>
+  <div class="foot"><span>共 {{ total }} 只{% if total > items|length %}，显示稀有度最高的 {{ items|length }} 只{% endif %}</span><span>惠惠详情 #编号</span></div>
 </div>
 """
 
 DEX_TMPL = BASE_CSS + """
-<div class="card r-SS">
+<div class="card r-SR">
   <div class="head"><div style="flex:1">
     <div class="kicker">惠惠图鉴</div>
     <div class="name">{{ owner }}</div>
@@ -205,12 +208,12 @@ DEX_TMPL = BASE_CSS + """
   </div></div>
   {% for g in groups %}
   <div class="sec"><div class="subhead">{{ g.region }}{% if g.done %} · 已集齐{% endif %}</div><div class="grid">
-    {% for v in g["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.short }}</div>{% endfor %}
+    {% for v in g["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.short }}<span class="t">{{ v.tier }}</span></div>{% endfor %}
   </div></div>
   {% endfor %}
   {% for f in festivals %}
   <div class="sec"><div class="subhead">{{ f.name }}</div><div class="grid">
-    {% for v in f["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.name }}</div>{% endfor %}
+    {% for v in f["items"] %}<div class="cell {{ 'on' if v.owned }}">{{ v.name }}<span class="t">{{ v.tier }}</span></div>{% endfor %}
   </div></div>
   {% endfor %}
   {% if hidden %}
@@ -222,14 +225,14 @@ DEX_TMPL = BASE_CSS + """
 """
 
 RANK_TMPL = BASE_CSS + """
-<div class="card r-SSS">
+<div class="card r-SSR">
   <div class="head"><div><div class="kicker">本群排行</div><div class="name">惠惠大陆冒险榜</div></div></div>
   <div class="sec list rank">
-    <div class="row hdr"><span></span><span></span><span class="num">SSS</span><span class="num">图鉴</span><span class="num">持有</span></div>
+    <div class="row hdr"><span></span><span></span><span class="num">SSR</span><span class="num">图鉴</span><span class="num">满强化</span></div>
     {% for r in rows %}
     <div class="row {{ 'top' if loop.index <= 3 }}"><span class="no">{{ loop.index }}</span>
       <span>{% if r.title %}<span class="title">【{{ r.title }}】</span>{% endif %}{{ r.name or r.user_id }}</span>
-      <span class="num">{{ r.sss }}</span><span class="num">{{ r.kinds }}</span><span class="num">{{ r.total }}</span></div>
+      <span class="num">{{ r.ssr }}</span><span class="num">{{ r.kinds }}</span><span class="num">{{ r.maxed }}</span></div>
     {% endfor %}
   </div>
 </div>
@@ -253,7 +256,7 @@ MAP_TMPL = BASE_CSS + """
 .lg.lock { opacity: 0.5; }
 .lg b { font-weight: 700; }
 </style>
-<div class="card r-SSS">
+<div class="card r-SSR">
   <div class="head"><div style="flex:1">
     <div class="kicker">惠惠大陆地图</div>
     <div class="name">{{ owner }}</div>
@@ -279,9 +282,9 @@ MAP_TMPL = BASE_CSS + """
 
 
 MULTI_TMPL = BASE_CSS + """
-<div class="card r-{{ r.rarity }}">
+<div class="card r-{{ r.tier }}">
   <div class="head">
-    <div class="badge">{{ r.rarity }}</div>
+    <div class="badge">{{ r.tier }}</div>
     <div>
       <div class="kicker">{{ kicker }}</div>
       <div class="name">{{ r.variant }}</div>
@@ -290,7 +293,7 @@ MULTI_TMPL = BASE_CSS + """
   </div>
   <div class="sec"><div class="mgrid">
     {% for it in items %}
-    <div class="mcell {{ 'hi' if it.hi }}"><span class="pill p-{{ it.rarity }}">{{ it.rarity }}</span>
+    <div class="mcell {{ 'hi' if it.hi }}"><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
       <span>{{ it.variant }}</span>{% if it.note %}<span class="mnote">{{ it.note }}</span>{% endif %}</div>
     {% endfor %}
   </div></div>
@@ -306,19 +309,15 @@ def _multi_data(d: dict) -> dict:
     data = _megumi_data(best)
     items = []
     for it in d["items"]:
-        notes = []
-        if it["first"]:
-            notes.append("新图鉴")
-        elif it["gain"]:
-            notes.append(f"+{it['gain']} 结晶")
+        notes = ["新图鉴" if it["first"] and it["outcome"] == "new" else multi_note(it)]
         for flag, label in (("hidden", "隐藏款"), ("wished", "心愿"), ("pity", "保底"),
                             ("fest_forced", "限定保底"), ("ten_guard", "十连保底")):
             if it[flag]:
                 notes.append(label)
         if it["festival"]:
             notes.append(it["festival"])
-        items.append({"rarity": it["rarity"], "variant": it["variant"], "note": " · ".join(notes),
-                      "hi": it["rarity"] in ("SS", "SSS") or it["festival"] or it["hidden"]})
+        items.append({"tier": it["tier"], "level": it["level"], "variant": it["variant"], "note": " · ".join(notes),
+                      "hi": it["tier"] in ("SSR", "UR") or bool(it["festival"]) or it["hidden"]})
     summary = multi_summary(d)
     clean = lambda t: (t.replace("📜 ", "").replace("🏅 ", "").replace("💡 ", "").replace("✅ ", "")
                        .replace("🎉 ", "").replace("⭐", "★"))
@@ -327,14 +326,19 @@ def _multi_data(d: dict) -> dict:
     where = f" · {d['best']['region']}" if d["best"].get("region") else ""
     data.update(
         kicker=("十连最佳" if d["ten"] else f"{d['n']} 连最佳") + where,
-        items=items, counts=[{"r": r, "n": d["counts"].get(r, 0)} for r in reversed(RARITIES)],
+        items=items, counts=tier_counts(d["counts"]),
         extras=extras, foot=foot, owner=d["owner"],
     )
     return data
 
 
+def tier_counts(counts: dict) -> list[dict]:
+    """UR/SSR/SR/R 各几只；UR 是 0 时不显示。"""
+    return [{"r": t, "n": counts.get(t, 0)} for t in reversed(TIERS) if t != "UR" or counts.get(t)]
+
+
 def _megumi_data(r: DrawResult) -> dict:
-    tags = []
+    tags = [f"强化 {r.level}"]
     if r.hidden:
         tags.append("隐藏款")
     if r.festival:
@@ -357,9 +361,14 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             if d.get("compact"):
                 return None
             data = _megumi_data(d["result"])
-            kicker = f"你在{d['region']}抓到了" if d.get("region") else "你从惠惠大陆抓到了"
+            again = d.get("outcome") in ("enhance", "max")
+            kicker = (f"你在{d['region']}" if d.get("region") else "你从惠惠大陆") + ("又遇到了" if again else "抓到了")
+            if d.get("outcome") == "enhance":
+                kicker += f" · 强化 {d['from_level']} → {d['result'].level}"
+            elif d.get("outcome") == "max":
+                kicker += " · 已满级"
             data.update(kicker=kicker, foot=draw_footer(d), owner=d["owner"],
-                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("✅ ", "").replace("🎉 ", "").replace("🎁 ", "").replace("⭐", "★")
+                        extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("✅ ", "").replace("🎉 ", "").replace("🎁 ", "").replace("⬆ ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
             return MEGUMI_TMPL, data
         case "detail":
@@ -373,8 +382,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
         case "collection":
             if not d["total"]:
                 return None
-            top = next((r for r in reversed(RARITIES) if d["counts"].get(r)), "A")
-            counts = [{"r": r, "n": d["counts"].get(r, 0)} for r in reversed(RARITIES)]
+            top = next((t for t in reversed(TIERS) if d["counts"].get(t)), "R")
+            counts = [{"r": t, "n": d["counts"].get(t, 0)} for t in reversed(TIERS)]
             return COLLECTION_TMPL, {"owner": d["owner"], "title": d["title"], "items": d["items"],
                                      "total": d["total"], "counts": counts, "top": top}
         case "dex":

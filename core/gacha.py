@@ -8,16 +8,22 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
-RARITIES = ["A", "S", "SS", "SSS"]
-RARITY_RANK = {r: i for i, r in enumerate(RARITIES)}
+# 稀有度：每个变体固定。常驻 R/SR/SSR，隐藏款 UR
+TIERS = ["R", "SR", "SSR", "UR"]
+TIER_RANK = {t: i for i, t in enumerate(TIERS)}
+ROLL_TIERS = ["R", "SR", "SSR"]  # 抽卡时按权重抽的稀有度（UR 只来自隐藏款）
+# 强化等级：新抽到是 A，重复抽到同一变体强化一级，最高 SSS
+LEVELS = ["A", "S", "SS", "SSS"]
+LEVEL_RANK = {r: i for i, r in enumerate(LEVELS)}
+MAX_LEVEL = LEVELS[-1]
 STAT_NAMES = ["力量", "智力", "体力", "速度", "魅力"]
 STAT_MAX = 10
-# 评级越高，五维随机下限越高
-STAT_RANGE = {"A": (1, 7), "S": (2, 8), "SS": (3, 9), "SSS": (5, 10)}
+# 稀有度越高，五维初始随机范围越高；每强化一级五维各 +1
+STAT_RANGE = {"R": (1, 6), "SR": (2, 7), "SSR": (3, 8), "UR": (4, 9)}
 # 爆裂值档位：(上限, 名称)
 BURST_TIERS = [(20, "微弱"), (40, "普通"), (60, "充盈"), (80, "澎湃"), (100, "⭐爆裂")]
 TOP_BURST_TIER = BURST_TIERS[-1][1]
-DEFAULT_WEIGHTS = {"A": 60.0, "S": 28.0, "SS": 10.0, "SSS": 2.0}
+DEFAULT_WEIGHTS = {"R": 60.0, "SR": 32.0, "SSR": 8.0}
 
 
 def burst_tier(value: int) -> str:
@@ -44,6 +50,13 @@ class Variant:
     festival: str | None = None  # 节日名称，常驻为 None
     hidden: bool = False
     region: str = ""  # 故乡区域名
+    tier: str = "R"  # 稀有度
+
+    def __post_init__(self) -> None:
+        if self.hidden:
+            self.tier = "UR"
+        elif self.tier not in TIER_RANK:
+            self.tier = "R"
 
 
 @dataclass
@@ -87,7 +100,7 @@ class Festival:
         return md >= self.start or md <= self.end
 
 
-# 惠惠档案：字段与解锁所需评级
+# 惠惠档案：字段与解锁所需强化等级
 LORE_FIELDS = [("出身", "A"), ("生活轨迹", "S"), ("某些记录", "SS"), ("超级惠惠派对", "SSS")]
 
 
@@ -135,14 +148,14 @@ class Templates:
         )
 
     def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
-        """按评级给出档案：只列出写了内容的字段，没达到评级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
+        """按强化等级给出档案：只列出写了内容的字段，没达到等级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
         entry = self.lore.get(variant_name) or {}
         out = []
         for field_name, need in LORE_FIELDS:
             text = (entry.get(field_name) or "").strip()
             if not text:
                 continue
-            unlocked = best_rank is not None and best_rank >= RARITY_RANK[need]
+            unlocked = best_rank is not None and best_rank >= LEVEL_RANK[need]
             out.append({"field": field_name, "need": need, "unlocked": unlocked, "text": text if unlocked else ""})
         return out
 
@@ -151,13 +164,17 @@ class Templates:
         entry = self.lore.get(variant_name) or {}
         start = -1 if old_rank is None else old_rank
         return [f for f, need in LORE_FIELDS
-                if (entry.get(f) or "").strip() and start < RARITY_RANK[need] <= new_rank]
+                if (entry.get(f) or "").strip() and start < LEVEL_RANK[need] <= new_rank]
 
     def active_festival_variants(self, today: date) -> list[Variant]:
         return [v for f in self.festivals if f.active(today) for v in f.variants]
 
     def all_festival_variants(self) -> list[Variant]:
         return [v for f in self.festivals for v in f.variants]
+
+    def tier_of(self, variant_name: str) -> str:
+        v = self.find(variant_name)
+        return v.tier if v else "R"
 
     def find(self, name: str) -> Variant | None:
         """按名字查变体，"龙女" 和 "龙女惠惠" 都能找到。"""
@@ -193,15 +210,17 @@ class Templates:
 
 @dataclass
 class DrawResult:
+    """一只惠惠的当前状态。tier 是变体固定的稀有度，level 是强化等级。"""
     variant: str
-    rarity: str
+    level: str
     stats: dict[str, int]
     line: str
+    tier: str = "R"
     festival: str | None = None
-    personality: str | None = None  # S 级及以上
-    affection: int | None = None  # SS 级及以上，好感度 %
-    courage: int | None = None  # SS 级及以上，胆量 %
-    burst: int | None = None  # SSS 级，爆裂值
+    personality: str | None = None  # 强化到 S 解锁
+    affection: int | None = None  # 强化到 SS 解锁，好感度 %
+    courage: int | None = None  # 强化到 SS 解锁，胆量 %
+    burst: int | None = None  # 强化到 SSS 解锁，爆裂值
     pity_triggered: bool = False
     hidden: bool = False
     wished: bool = False
@@ -212,7 +231,16 @@ class DrawResult:
 
     @property
     def rank(self) -> int:
-        return RARITY_RANK[self.rarity]
+        """强化等级序号 0~3。"""
+        return LEVEL_RANK[self.level]
+
+    @property
+    def tier_rank(self) -> int:
+        return TIER_RANK.get(self.tier, 0)
+
+    @property
+    def maxed(self) -> bool:
+        return self.level == MAX_LEVEL
 
     @property
     def stat_total(self) -> int:
@@ -223,13 +251,16 @@ class DrawResult:
 
     @classmethod
     def from_dict(cls, data: dict) -> DrawResult:
+        data = dict(data)
+        if "level" not in data and "rarity" in data:  # 2.0 以前叫 rarity（评级），现在就是强化等级
+            data["level"] = data.pop("rarity")
         known = {k: data[k] for k in cls.__dataclass_fields__ if k in data}
         return cls(**known)
 
 
 def normalize_weights(weights: dict[str, float] | None) -> dict[str, float]:
     """去掉负数；全为 0 时回退到默认概率。"""
-    w = {r: max(0.0, float((weights or {}).get(r, 0) or 0)) for r in RARITIES}
+    w = {t: max(0.0, float((weights or {}).get(t, 0) or 0)) for t in ROLL_TIERS}
     if sum(w.values()) <= 0:
         return dict(DEFAULT_WEIGHTS)
     return w
@@ -241,9 +272,9 @@ class GachaEngine:
         templates: Templates,
         weights: dict[str, float] | None = None,
         pity_threshold: int = 50,
-        festival_rate: float = 0.2,
+        festival_rate: float = 0.5,
         enable_festival: bool = True,
-        hidden_rate: float = 0.003,
+        hidden_rate: float = 0.005,
         rng: random.Random | None = None,
     ) -> None:
         self.t = templates
@@ -254,73 +285,114 @@ class GachaEngine:
         self.hidden_rate = min(1.0, max(0.0, float(hidden_rate)))
         self.rng = rng or random.Random()
 
-    def roll_rarity(self, pity_count: int) -> tuple[str, bool]:
-        """pity_count：本次之前已连续多少抽没出 SSS。保底 N 表示 N 抽内必出 SSS。"""
+    def roll_tier(self, pity_count: int) -> tuple[str, bool]:
+        """pity_count：本次之前已连续多少抽没出 SSR。保底 N 表示 N 抽内必出 SSR。"""
         if self.pity_threshold and pity_count + 1 >= self.pity_threshold:
-            return "SSS", True
-        rarity = self.rng.choices(RARITIES, weights=[self.weights[r] for r in RARITIES])[0]
-        return rarity, False
+            return "SSR", True
+        tier = self.rng.choices(ROLL_TIERS, weights=[self.weights[t] for t in ROLL_TIERS])[0]
+        return tier, False
 
-    def pick_variant(self, today: date) -> Variant:
+    def _pool(self, tier: str) -> list[Variant]:
+        """这一档的常驻变体；这一档没有变体时往下找，再不行用全部常驻。"""
+        for t in TIERS[TIER_RANK[tier]::-1]:
+            pool = [v for v in self.t.variants if v.tier == t]
+            if pool:
+                return pool
+        return self.t.variants
+
+    def pick_variant(self, tier: str, today: date) -> Variant:
+        """在抽到的稀有度里选变体。活动期内，这一档有限定时按 festival_rate 的概率出限定（UP）。"""
         if self.enable_festival:
-            fest = self.t.active_festival_variants(today)
+            fest = [v for v in self.t.active_festival_variants(today) if v.tier == tier]
             if fest and self.rng.random() < self.festival_rate:
                 return self.rng.choice(fest)
-        return self.rng.choice(self.t.variants)
+        return self.rng.choice(self._pool(tier))
 
-    def roll_stats(self, rarity: str, variant: Variant) -> dict[str, int]:
-        lo, hi = STAT_RANGE[rarity]
+    def pick_festival(self, today: date) -> Variant | None:
+        """限定保底：按稀有度权重选一只当前活动的限定。"""
+        fest = self.t.active_festival_variants(today) if self.enable_festival else []
+        if not fest:
+            return None
+        w = [self.weights.get(v.tier, 1.0) or 1.0 for v in fest]
+        return self.rng.choices(fest, weights=w)[0]
+
+    def roll_stats(self, tier: str, variant: Variant, level: str = "A") -> dict[str, int]:
+        lo, hi = STAT_RANGE.get(tier, STAT_RANGE["R"])
+        up = LEVEL_RANK[level]
         # 加成可以是负数（例如剑士智力 -1），结果限制在 1~10
         return {
-            name: max(1, min(STAT_MAX, self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0))))
+            name: max(1, min(STAT_MAX, self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0)) + up))
             for name in STAT_NAMES
         }
 
-    def build(self, variant: Variant, rarity: str, pity_triggered: bool = False) -> DrawResult:
-        rank = RARITY_RANK[rarity]
+    def _unlock_traits(self, r: DrawResult) -> list[str]:
+        """按强化等级补齐性格、好感度、爆裂值，返回这次新出现的项。"""
+        new = []
+        if r.rank >= LEVEL_RANK["S"] and r.personality is None:
+            r.personality = self.rng.choice(self.t.personalities)
+            new.append(f"性格：{r.personality}")
+        if r.rank >= LEVEL_RANK["SS"] and r.affection is None:
+            r.affection = self.rng.randint(10, 100)
+            r.courage = self.rng.randint(10, 100)
+            new.append(f"好感度 {r.affection}% / 胆量 {r.courage}%")
+        if r.rank >= LEVEL_RANK["SSS"] and r.burst is None:
+            r.burst = self.rng.randint(1, 100)
+            new.append(f"爆裂值 {r.burst}（{r.burst_tier}）")
+        return new
+
+    def build(self, variant: Variant, level: str = "A", pity_triggered: bool = False) -> DrawResult:
         result = DrawResult(
             variant=variant.name,
-            rarity=rarity,
-            stats=self.roll_stats(rarity, variant),
+            level=level,
+            tier=variant.tier,
+            stats=self.roll_stats(variant.tier, variant, level),
             line=self.rng.choice(variant.lines) if variant.lines else "",
             festival=variant.festival,
             pity_triggered=pity_triggered,
             hidden=variant.hidden,
         )
-        if rank >= RARITY_RANK["S"]:
-            result.personality = self.rng.choice(self.t.personalities)
-        if rank >= RARITY_RANK["SS"]:
-            result.affection = self.rng.randint(10, 100)
-            result.courage = self.rng.randint(10, 100)
-        if rank >= RARITY_RANK["SSS"]:
-            result.burst = self.rng.randint(1, 100)
+        self._unlock_traits(result)
         return result
+
+    def enhance(self, old: DrawResult) -> tuple[DrawResult, list[str]]:
+        """强化一级：五维各 +1（上限 10），解锁这一级的新特质。返回 (新状态, 新解锁的项)。"""
+        new = DrawResult.from_dict(old.to_dict())
+        new.level = LEVELS[min(old.rank + 1, len(LEVELS) - 1)]
+        new.stats = {k: min(STAT_MAX, v + 1) for k, v in old.stats.items()}
+        new.pity_triggered = new.wished = False
+        v = self.t.find(old.variant)
+        if v and v.lines:
+            new.line = self.rng.choice(v.lines)
+        return new, self._unlock_traits(new)
 
     def draw(
         self, pity_count: int = 0, today: date | None = None, wish: Variant | None = None,
-        force_festival: bool = False, min_rarity: str | None = None,
+        force_festival: bool = False, min_tier: str | None = None,
     ) -> DrawResult:
-        """force_festival：限定保底触发，本抽必出当前活动的限定；min_rarity：十连保底的最低评级。"""
+        """抽一只（新抽到的状态，强化等级 A）。
+        force_festival：限定保底触发，本抽必出当前活动的限定；min_tier：十连保底的最低稀有度。"""
         today = today or date.today()
-        # 隐藏款：极低概率，出现即 SSS（会重置保底）
+        if wish is not None:
+            result = self.build(wish)
+            result.wished = True
+            return result
+        # 隐藏款：极低概率，稀有度 UR
         if self.t.hidden and self.hidden_rate > 0 and self.rng.random() < self.hidden_rate:
-            return self.build(self.rng.choice(self.t.hidden), "SSS")
-        rarity, triggered = self.roll_rarity(pity_count)
-        if min_rarity and RARITY_RANK[rarity] < RARITY_RANK[min_rarity]:
-            rarity = min_rarity
-        fest = self.t.active_festival_variants(today) if force_festival and self.enable_festival else []
-        variant = wish or (self.rng.choice(fest) if fest else None) or self.pick_variant(today)
-        result = self.build(variant, rarity, triggered)
-        result.wished = wish is not None
-        return result
+            return self.build(self.rng.choice(self.t.hidden))
+        if force_festival and (fest := self.pick_festival(today)):
+            return self.build(fest)
+        tier, triggered = self.roll_tier(pity_count)
+        if min_tier and TIER_RANK[tier] < TIER_RANK[min_tier]:
+            tier = min_tier
+        return self.build(self.pick_variant(tier, today), pity_triggered=triggered)
 
     def reroll(self, old: DrawResult) -> DrawResult:
-        """重铸：保留变体和评级，重新随机属性、性格等。"""
-        variant = self.t.find(old.variant) or Variant(name=old.variant)
-        new = self.build(variant, old.rarity)
+        """重铸：保留变体、稀有度和强化等级，重新随机属性、性格等。"""
+        variant = self.t.find(old.variant) or Variant(name=old.variant, tier=old.tier)
+        new = self.build(variant, old.level)
         new.festival, new.hidden = old.festival, old.hidden
         return new
 
     @staticmethod
     def next_pity(pity_count: int, result: DrawResult) -> int:
-        return 0 if result.rarity == "SSS" else pity_count + 1
+        return 0 if result.tier_rank >= TIER_RANK["SSR"] else pity_count + 1

@@ -25,10 +25,10 @@ def _sample_replies(svc: MegumiService, db: Storage, cfg: dict) -> dict:
         svc.draw("g", "u1", "群友A")
     for _ in range(8):
         svc.draw("g", "u2", "群友B")
-    cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
-    db.add_crystals("g", "u1", 100)
-    svc.wish("g", "u1", "魔女")
-    sss = svc.draw("g", "u1", "群友A")
+    db.add_crystals("g", "u1", 300)
+    for _ in range(4):  # 许愿同一只 SSR 四次：新抽到 → 强化到 SSS，卡片上所有内容都会出现
+        svc.wish("g", "u1", "魔女")
+        sss = svc.draw("g", "u1", "群友A")
     return {
         "抽卡": sss,
         "详情": svc.detail("g", sss.data["id"]),

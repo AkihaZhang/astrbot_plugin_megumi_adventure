@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from core import cards, render  # noqa: E402
-from core.gacha import STAT_RANGE, GachaEngine, Templates, burst_tier  # noqa: E402
+from core.gacha import LEVELS, STAT_RANGE, GachaEngine, Templates, burst_tier  # noqa: E402
 from core.service import ACHIEVEMENTS, CRYSTAL_VALUE, MegumiService, Reply  # noqa: E402
 from core.storage import Storage  # noqa: E402
 
@@ -26,7 +26,7 @@ T = Templates.load(ROOT / "resources" / "templates.json")
 TZ = timezone(timedelta(hours=8))
 NORMAL_DAY = date(2026, 11, 30)
 XMAS = date(2026, 12, 24)
-ONLY = {r: {k: (1 if k == r else 0) for k in ("A", "S", "SS", "SSS")} for r in ("A", "S", "SS", "SSS")}
+ONLY = {t: {k: (1 if k == t else 0) for k in ("R", "SR", "SSR")} for t in ("R", "SR", "SSR")}
 
 
 class GachaTest(unittest.TestCase):
@@ -38,55 +38,78 @@ class GachaTest(unittest.TestCase):
         for v in allv:
             self.assertTrue(v.lines, f"{v.name} 缺台词")
         self.assertEqual(len(T.hidden), 2)
+        self.assertEqual(Counter(v.tier for v in T.variants), {"R": 13, "SR": 10, "SSR": 6})
+        self.assertTrue(all(v.tier == "UR" for v in T.hidden))
+        self.assertTrue(all(v.tier in ("R", "SR", "SSR") for v in T.all_festival_variants()))
         for p in T.personalities:
             self.assertIn(p, T.dispatch_events, f"性格 {p} 缺派遣事件")
 
-    def test_rarity_distribution(self):
+    def test_tier_distribution(self):
         eng = GachaEngine(T, pity_threshold=0, rng=random.Random(1))
         n = 100_000
-        c = Counter(eng.roll_rarity(0)[0] for _ in range(n))
-        for r, expect in {"A": 0.60, "S": 0.28, "SS": 0.10, "SSS": 0.02}.items():
-            self.assertAlmostEqual(c[r] / n, expect, delta=0.01, msg=r)
+        c = Counter(eng.roll_tier(0)[0] for _ in range(n))
+        for t, expect in {"R": 0.60, "SR": 0.32, "SSR": 0.08}.items():
+            self.assertAlmostEqual(c[t] / n, expect, delta=0.01, msg=t)
 
     def test_weights_fallback(self):
-        eng = GachaEngine(T, weights={"A": 0, "S": 0, "SS": 0, "SSS": 0})
-        self.assertEqual(eng.weights["A"], 60.0)
+        eng = GachaEngine(T, weights={"R": 0, "SR": 0, "SSR": 0})
+        self.assertEqual(eng.weights["R"], 60.0)
 
     def test_pity(self):
-        eng = GachaEngine(T, weights=ONLY["A"], pity_threshold=50, hidden_rate=0, rng=random.Random(2))
+        eng = GachaEngine(T, weights=ONLY["R"], pity_threshold=50, hidden_rate=0, rng=random.Random(2))
         pity = 0
         for i in range(1, 50):
             r = eng.draw(pity, NORMAL_DAY)
-            self.assertEqual(r.rarity, "A", i)
+            self.assertEqual(r.tier, "R", i)
             pity = eng.next_pity(pity, r)
         r = eng.draw(pity, NORMAL_DAY)
-        self.assertEqual((r.rarity, r.pity_triggered), ("SSS", True))
+        self.assertEqual((r.tier, r.pity_triggered), ("SSR", True))
 
-    def test_unlocks_and_ranges(self):
+    def test_new_draw_ranges(self):
+        """新抽到的都是强化 A：五维按稀有度的范围，还没有性格、好感度、爆裂值。"""
         rng = random.Random(3)
-        for rarity in ("A", "S", "SS", "SSS"):
-            eng = GachaEngine(T, weights=ONLY[rarity], pity_threshold=0, hidden_rate=0, rng=rng)
+        for tier in ("R", "SR", "SSR"):
+            eng = GachaEngine(T, weights=ONLY[tier], pity_threshold=0, hidden_rate=0, rng=rng)
             for _ in range(300):
                 r = eng.draw(0, NORMAL_DAY)
+                self.assertEqual((r.tier, r.level), (tier, "A"))
+                self.assertEqual(T.find(r.variant).tier, tier)
                 bonus = T.find(r.variant).bonus
+                lo, hi = STAT_RANGE[tier]
                 for k, v in r.stats.items():
-                    self.assertGreaterEqual(v, max(1, STAT_RANGE[rarity][0] + bonus.get(k, 0)))
-                    self.assertLessEqual(v, 10)
-                self.assertEqual(r.personality is not None, rarity != "A")
-                self.assertEqual(r.affection is not None, rarity in ("SS", "SSS"))
-                self.assertEqual(r.burst is not None, rarity == "SSS")
+                    self.assertGreaterEqual(v, max(1, lo + bonus.get(k, 0)))
+                    self.assertLessEqual(v, min(10, hi + max(0, bonus.get(k, 0))))
+                self.assertIsNone(r.personality)
+                self.assertIsNone(r.affection)
+                self.assertIsNone(r.burst)
+
+    def test_enhance(self):
+        eng = GachaEngine(T, rng=random.Random(8))
+        r = eng.build(T.find("魔女"))
+        for level in ("S", "SS", "SSS"):
+            new, unlocked = eng.enhance(r)
+            self.assertEqual(new.level, level)
+            self.assertEqual(new.stats, {k: min(10, v + 1) for k, v in r.stats.items()})
+            self.assertTrue(unlocked)
+            r = new
+            self.assertEqual(r.personality is not None, True)
+        self.assertIsNotNone(r.affection)
+        self.assertIsNotNone(r.burst)
+        self.assertTrue(r.maxed)
 
     def test_hidden_and_wish_and_reroll(self):
-        eng = GachaEngine(T, weights=ONLY["A"], hidden_rate=1.0, rng=random.Random(4))
+        eng = GachaEngine(T, weights=ONLY["R"], hidden_rate=1.0, rng=random.Random(4))
         r = eng.draw(0, NORMAL_DAY)
         self.assertTrue(r.hidden)
-        self.assertEqual(r.rarity, "SSS")
+        self.assertEqual((r.tier, r.level), ("UR", "A"))
         eng = GachaEngine(T, hidden_rate=0, rng=random.Random(4))
         wish = T.find("龙女")
         r = eng.draw(0, NORMAL_DAY, wish=wish)
-        self.assertEqual((r.variant, r.wished), ("龙女惠惠", True))
+        self.assertEqual((r.variant, r.wished, r.tier), ("龙女惠惠", True, "SSR"))
+        r, _ = eng.enhance(r)
         new = eng.reroll(r)
-        self.assertEqual((new.variant, new.rarity), (r.variant, r.rarity))
+        self.assertEqual((new.variant, new.tier, new.level), (r.variant, "SSR", "S"))
+        self.assertIsNotNone(new.personality)
         self.assertIsNone(T.find("不存在"))
         self.assertNotIn(T.find("圣诞"), T.wishable(NORMAL_DAY))
         self.assertIn(T.find("圣诞"), T.wishable(XMAS))
@@ -94,8 +117,12 @@ class GachaTest(unittest.TestCase):
 
     def test_festival_pool(self):
         eng = GachaEngine(T, festival_rate=1.0, rng=random.Random(5))
-        self.assertIn(eng.pick_variant(XMAS).name, {"圣诞树惠惠", "圣诞惠惠"})
-        self.assertIsNone(eng.pick_variant(NORMAL_DAY).festival)
+        self.assertEqual(eng.pick_variant("SR", XMAS).name, "圣诞树惠惠")  # 限定按自己的稀有度 UP
+        self.assertEqual(eng.pick_variant("SSR", XMAS).name, "圣诞惠惠")
+        self.assertIsNone(eng.pick_variant("R", XMAS).festival)  # 这一档没有限定
+        self.assertIsNone(eng.pick_variant("SSR", NORMAL_DAY).festival)
+        self.assertIn(eng.pick_festival(XMAS).name, {"圣诞树惠惠", "圣诞惠惠"})
+        self.assertIsNone(eng.pick_festival(NORMAL_DAY))
         self.assertTrue(T.festivals[2].active(date(2026, 11, 7)))   # 万圣节 10/15–11/07
         self.assertFalse(T.festivals[2].active(date(2026, 11, 8)))
         self.assertTrue(T.festivals[0].active(date(2026, 12, 1)))   # 圣诞 12/01–12/31
@@ -114,14 +141,14 @@ class GachaTest(unittest.TestCase):
     def test_negative_bonus_clamped(self):
         sword = T.find("剑士")
         self.assertEqual(sword.bonus, {"力量": 2, "速度": 1, "智力": -1})
-        eng = GachaEngine(T, weights=ONLY["A"], pity_threshold=0, hidden_rate=0, rng=random.Random(9))
+        eng = GachaEngine(T, pity_threshold=0, hidden_rate=0, rng=random.Random(9))
         smart, strong = [], []
         for _ in range(2000):
             r = eng.draw(0, NORMAL_DAY, wish=sword)
             self.assertGreaterEqual(min(r.stats.values()), 1)
             smart.append(r.stats["智力"])
             strong.append(r.stats["力量"])
-        self.assertIn(1, smart)  # A 级智力 1-1 仍是 1，不会变成 0
+        self.assertIn(1, smart)  # SR 智力最低 2-1=1，不会变成 0
         self.assertGreater(sum(strong) / len(strong), sum(smart) / len(smart) + 2.5)
 
     def test_burst_tier(self):
@@ -180,19 +207,30 @@ class ServiceTest(unittest.TestCase):
         self.clock.advance(86400)
         self.assertEqual(self.draw().kind, "draw")  # 跨天重置
 
-    def test_duplicates_give_crystals(self):
-        self.cfg.update(daily_limit=0, **{f"rate_{k}": v for k, v in
-                                          {"a": 1, "s": 0, "ss": 0, "sss": 0}.items()}, pity_threshold=0,
-                        daily_tasks=False)
-        gained = 0
-        for _ in range(60):
+    def test_duplicates_enhance_then_crystals(self):
+        """重复抽到同一变体：强化已有的那只，满级后才转化结晶；同一变体不会多出新的一只。"""
+        self.cfg.update(daily_limit=0, rate_r=1, rate_sr=0, rate_ssr=0, pity_threshold=0, daily_tasks=False)
+        gained, outcomes = 0, Counter()
+        for _ in range(200):
             d = self.draw().data
-            if not d["first"]:
-                self.assertEqual(d["gain"], CRYSTAL_VALUE["A"])
+            outcomes[d["outcome"]] += 1
+            if d["outcome"] == "max":
+                self.assertEqual(d["gain"], CRYSTAL_VALUE["R"])
+                self.assertEqual(d["result"].level, "SSS")
                 gained += d["gain"]
+            else:
+                self.assertEqual(d["gain"], 0)
+            if d["outcome"] == "enhance":
+                self.assertEqual(LEVELS.index(d["result"].level), LEVELS.index(d["from_level"]) + 1)
+        held = self.db.list_user("g1", "u1", limit=0)
+        self.assertEqual(len(held), len({x["result"].variant for x in held}))
+        self.assertEqual(len(held), outcomes["new"])
+        self.assertGreater(outcomes["enhance"], 0)
+        self.assertGreater(outcomes["max"], 0)
         ach_reward = sum(a.reward for a in self.svc.all_achs if a.key in self.db.achievements("g1", "u1"))
         self.assertEqual(self.player()["crystals"], gained + ach_reward)
-        self.assertGreater(gained, 0)
+        # 每一抽都记在抽卡记录里
+        self.assertEqual(len(self.db.day_draws("g1", self.svc.today())), 200)
 
     def test_cooldown_and_group_rate(self):
         self.cfg.update(cooldown_seconds=10, group_rate_per_minute=3, daily_limit=0)
@@ -221,11 +259,9 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(rr.kind, "detail")
         self.assertLess(self.player()["crystals"], before)
         self.assertIn("没有编号", self.svc.reroll("g1", "u2", d["id"]).data["text"])
-        rarity = self.db.get_megumi("g1", d["id"])["result"].rarity
         r = self.svc.decompose("g1", "u1", d["id"], confirmed=False)
-        if rarity in ("SS", "SSS"):
-            self.assertIn("确认", r.data["text"])
-            r = self.svc.decompose("g1", "u1", d["id"], confirmed=True)
+        self.assertIn("确认", r.data["text"])  # 龙女是 SSR，分解要确认
+        r = self.svc.decompose("g1", "u1", d["id"], confirmed=True)
         self.assertIn("化作了", r.data["text"])
         self.assertIsNone(self.db.get_megumi("g1", d["id"]))
         self.assertIn("龙女惠惠", self.db.dex("g1", "u1"))  # 分解不影响图鉴
@@ -264,10 +300,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.svc.duel("g1", "u1", "a", "u2").kind, "duel")  # 第二天可以再挑战
 
     def test_duel_bully_no_reward(self):
-        self.cfg.update(daily_limit=0, rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
-        self.draw("u1")  # 大号 SSS
-        self.cfg.update(rate_a=1, rate_sss=0, pity_threshold=0)
-        self.draw("u2")  # 小号 A
+        self.cfg.update(daily_limit=0, rate_r=0, rate_sr=0, rate_ssr=1)
+        big = self.draw("u1").data
+        r = big["result"]
+        r.stats = {k: 10 for k in r.stats}  # 大号满属性 SSR
+        self.db.update_megumi(big["id"], result=r)
+        self.cfg.update(rate_r=1, rate_ssr=0, pity_threshold=0)
+        self.draw("u2")  # 小号 R
         self.cfg.update(duel_daily=0)
         # 同一对手每天只能一次，用不同日期反复挑战同一个小号
         wins = 0
@@ -372,7 +411,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(h.data["finds"]), 1)
         found = self.db.get_megumi("g1", h.data["finds"][0]["id"])["result"]
         self.assertTrue(found.hidden)
-        self.assertEqual(found.rarity, "SSS")
+        self.assertEqual((found.tier, found.level), ("UR", "A"))
         names = [x["name"] for x in h.data["achievements"]]
         self.assertIn("传说遭遇", names)
         self.assertIn("踏遍大陆", names)
@@ -443,54 +482,62 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(T.new_lore("猫娘惠惠", 1, 3), ["某些记录", "超级惠惠派对"])
         self.assertEqual(T.new_lore("猫娘惠惠", 3, 0), [])
 
-    def test_lore_unlock_by_best_rarity(self):
-        self.cfg.update(daily_limit=0, pity_threshold=0, rate_a=1, rate_s=0, rate_ss=0, rate_sss=0)
-        self.db.add_crystals("g1", "u1", 100)
+    def test_lore_unlock_by_level(self):
+        self.cfg.update(daily_limit=0, pity_threshold=0)
+        self.db.add_crystals("g1", "u1", 200)
         self.assertIn("还没有遇到过", self.svc.archive("g1", "u1", "猫娘").data["text"])
-        self.svc.wish("g1", "u1", "猫娘")
-        d = self.draw().data
-        self.assertEqual(d["new_lore"], ["出身"])
+
+        def wish_draw():
+            self.svc.wish("g1", "u1", "猫娘")
+            return self.draw().data
+
+        d = wish_draw()
+        self.assertEqual((d["outcome"], d["new_lore"]), ("new", ["出身"]))
         self.assertIn("解锁档案：出身", render.to_text(Reply("draw", d)))
         a = self.svc.archive("g1", "u1", "猫娘惠惠")
         self.assertEqual(a.kind, "archive")
         self.assertEqual(a.data["best"], "A")
         txt = render.to_text(a)
         self.assertIn("惠惠大陆大森林带", txt)
-        self.assertIn("🔒 S 级解锁", txt)
+        self.assertIn("🔒 强化到 S 解锁", txt)
         self.assertNotIn("惠薄荷", txt)
-        # 抽到 SS 的猫娘：一次解锁生活轨迹和某些记录
-        self.cfg.update(rate_a=0, rate_ss=1)
-        self.svc.wish("g1", "u1", "猫娘")
-        d = self.draw().data
-        self.assertEqual(d["new_lore"], ["生活轨迹", "某些记录"])
+        # 重复抽到：强化一级解锁一段
+        d = wish_draw()
+        self.assertEqual((d["outcome"], d["from_level"], d["result"].level), ("enhance", "A", "S"))
+        self.assertEqual(d["new_lore"], ["生活轨迹"])
+        d = wish_draw()
+        self.assertEqual(d["new_lore"], ["某些记录"])
         self.assertIn("惠薄荷", render.to_text(self.svc.archive("g1", "u1", "猫娘")))
-        # 再抽到 A 级的猫娘不会降级、也不会重复提示
-        self.cfg.update(rate_a=1, rate_ss=0)
-        self.svc.wish("g1", "u1", "猫娘")
-        self.assertEqual(self.draw().data["new_lore"], [])
         self.assertEqual(self.db.dex_best("g1", "u1", "猫娘惠惠"), 2)
-        # 详情按这一只自己的评级显示
+        # 详情按这一只自己的强化等级显示
         det = self.svc.detail("g1", d["id"])
         self.assertEqual([x["unlocked"] for x in det.data["lore"]], [True, True, True, False])
-        built = cards.build(det)
-        json.dumps(built[1], ensure_ascii=False)
+        json.dumps(cards.build(det)[1], ensure_ascii=False)
+        # 分解后再抽到是新的一只（强化 A），但档案不会锁回去
+        self.svc.decompose("g1", "u1", d["id"], confirmed=True)
+        d = wish_draw()
+        self.assertEqual((d["outcome"], d["result"].level, d["new_lore"]), ("new", "A", []))
+        self.assertEqual(self.db.dex_best("g1", "u1", "猫娘惠惠"), 2)
         self.assertIn("惠惠档案", render.HELP)
         self.assertIn("没有这位惠惠", self.svc.archive("g1", "u1", "火星惠惠").data["text"])
         self.assertIn("亲眼见过", self.svc.archive("g1", "u1", "爆裂女神").data["text"])
 
     def test_gift_raises_recipient_best(self):
-        self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
         d = self.draw("u1").data
+        r = d["result"]
+        r.level = "SSS"
+        self.db.update_megumi(d["id"], result=r)
         self.svc.gift("g1", "u1", d["id"], "u2")
         self.assertEqual(self.db.dex_best("g1", "u2", d["result"].variant), 3)
 
-    ONLY_A = {"rate_a": 1, "rate_s": 0, "rate_ss": 0, "rate_sss": 0}
+    ONLY_R = {"rate_r": 1, "rate_sr": 0, "rate_ssr": 0}
 
     def test_ten_pull_basic(self):
         r = self.svc.multi("g1", "u1", "x", 10, True)
         self.assertEqual(r.kind, "multi")
         self.assertEqual(len(r.data["items"]), 10)
-        self.assertEqual(len({it["id"] for it in r.data["items"]}), 10)
+        self.assertEqual(len({it["id"] for it in r.data["items"]}),
+                         sum(1 for it in r.data["items"] if it["outcome"] == "new"))
         self.assertEqual(r.data["remaining"], 0)
         self.assertEqual(self.player()["total_draws"], 10)
         self.assertEqual(sum(r.data["counts"].values()), 10)
@@ -502,19 +549,19 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("今天的 10 次冒险已经用完了", self.svc.multi("g1", "u1", "x", 10, True).data["text"])
 
     def test_ten_pull_guarantee(self):
-        self.cfg.update(pity_threshold=0, **self.ONLY_A)
+        self.cfg.update(pity_threshold=0, **self.ONLY_R)
         items = self.svc.multi("g1", "u1", "x", 10, True).data["items"]
-        self.assertEqual([it["rarity"] for it in items[:9]], ["A"] * 9)
-        self.assertEqual(items[9]["rarity"], "S")
+        self.assertEqual([it["tier"] for it in items[:9]], ["R"] * 9)
+        self.assertEqual(items[9]["tier"], "SR")
         self.assertTrue(items[9]["ten_guard"])
         self.assertIn("十连保底", render.to_text(Reply("multi", self.svc.multi("g2", "u1", "x", 10, True).data)))
         self.cfg["ten_pull_guarantee"] = False
         items = self.svc.multi("g3", "u1", "x", 10, True).data["items"]
-        self.assertEqual([it["rarity"] for it in items], ["A"] * 10)
+        self.assertEqual([it["tier"] for it in items], ["R"] * 10)
         # 连抽（非十连）没有十连保底
         self.cfg["ten_pull_guarantee"] = True
         items = self.svc.multi("g4", "u1", "x", 10, False).data["items"]
-        self.assertEqual([it["rarity"] for it in items], ["A"] * 10)
+        self.assertEqual([it["tier"] for it in items], ["R"] * 10)
 
     def test_multi_not_enough_and_partial(self):
         self.cfg["daily_limit"] = 5
@@ -531,10 +578,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(r.data["items"]), 3)
 
     def test_multi_one_cooldown_and_pity_per_draw(self):
-        self.cfg.update(cooldown_seconds=10, group_rate_per_minute=2, pity_threshold=5, **self.ONLY_A)
+        self.cfg.update(cooldown_seconds=10, group_rate_per_minute=2, pity_threshold=5, **self.ONLY_R)
         self.cfg["ten_pull_guarantee"] = False
         r = self.svc.multi("g1", "u1", "x", 10, True)
-        self.assertEqual([it["rarity"] for it in r.data["items"]].count("SSS"), 2)  # 第 5、10 抽保底
+        self.assertEqual([it["tier"] for it in r.data["items"]].count("SSR"), 2)  # 第 5、10 抽保底
         self.assertTrue(r.data["items"][4]["pity"])
         self.assertIn("秒后", self.svc.draw("g1", "u1", "x").data["text"])  # 一次十连只算一次冷却
         self.assertEqual(self.draw("u2").kind, "draw")  # 全群限速只占 1 次
@@ -689,11 +736,15 @@ class ServiceTest(unittest.TestCase):
         r = self.svc.achievements("g1", "u1", "x")
         self.assertEqual(sum(a["done"] for a in r.data["items"]), 1)
 
-    def test_compact_a(self):
-        self.cfg.update(daily_limit=0, rate_a=1, rate_s=0, rate_ss=0, rate_sss=0, pity_threshold=0)
-        self.draw()
+    def test_compact_r(self):
+        self.cfg.update(daily_limit=0, pity_threshold=0, **self.ONLY_R)
         d = self.draw().data
-        self.assertTrue(d["compact"])
+        self.assertFalse(d["compact"])  # 第一次抽到出卡片
+        for _ in range(50):
+            d = self.draw().data
+            if not d["first"]:
+                break
+        self.assertTrue(d["compact"])  # R 重复抽到只回一行
         self.assertEqual(render.to_text(Reply("draw", d)).count("\n"), 0)
         self.assertIsNone(cards.build(Reply("draw", d)))
 
@@ -817,9 +868,12 @@ class MigrationTest(unittest.TestCase):
                   last_date TEXT NOT NULL DEFAULT '', PRIMARY KEY (group_id, user_id));
             """)
             r = GachaEngine(T, rng=random.Random(1)).draw(0, NORMAL_DAY)
+            old = r.to_dict()  # 1.x 的格式：rarity 是评级，没有 tier
+            old["rarity"] = old.pop("level")
+            old.pop("tier")
             conn.execute("INSERT INTO huihui (group_id,user_id,variant,rarity,rarity_rank,data_json,created_at)"
                          " VALUES ('g','u',?,?,0,?,1796000000)",
-                         (r.variant, r.rarity, json.dumps(r.to_dict(), ensure_ascii=False)))
+                         (r.variant, "A", json.dumps(old, ensure_ascii=False)))
             conn.execute("INSERT INTO player (group_id,user_id,name,pity,today_count,last_date)"
                          " VALUES ('g','u','老玩家',3,1,'2026-11-30')")
             conn.commit()
@@ -829,8 +883,12 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual((p["name"], p["pity"], p["today_count"], p["total_draws"]), ("老玩家", 3, 1, 1))
             self.assertEqual(db.dex("g", "u"), {r.variant})
             self.assertEqual(db.dex_best("g", "u", r.variant), 0)
+            svc = MegumiService(db, T, lambda k, d: d, lambda: datetime(2026, 11, 30, 12, tzinfo=TZ))
+            svc.sync_tiers()  # 2.0：按 templates.json 补上稀有度，并用旧数据补出抽卡记录
+            svc.sync_tiers()  # 再跑一次不会重复补
             row = db.get_megumi("g", 1)
             self.assertEqual(row["status"], "idle")
+            self.assertEqual((row["result"].level, row["result"].tier), ("A", T.tier_of(r.variant)))
             self.assertEqual(len(db.day_draws("g", "2026-11-30")), 1)
             db.close()
             Storage(path).close()  # 重复打开不报错

@@ -15,6 +15,8 @@ from .storage import Storage
 CONFIG_MIGRATIONS = [
     ("1.5.0-defaults", {"daily_limit": (5, 10), "festival_rate": (20, 35),
                         "hidden_rate": (0.3, 0.5), "pole_hidden_rate": (3, 5)}),
+    # 2.0：festival_rate 从「多少抽进入限定池」改成「抽到的这一档里出限定的概率」
+    ("2.0.0-defaults", {"festival_rate": (35, 50)}),
 ]
 
 

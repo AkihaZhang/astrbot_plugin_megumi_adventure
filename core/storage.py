@@ -2,6 +2,10 @@
 
 方法都是同步的，插件里通过 asyncio.to_thread 调用，避免阻塞事件循环。
 旧版本（1.0）的数据库会在启动时自动补齐新字段。
+
+2.0 起：megumi 表的 rarity / rarity_rank 两列存的是强化等级（A~SSS），
+tier / tier_rank 是变体固定的稀有度（R~UR），每次启动按 templates.json 同步。
+每一抽（包括重复抽到用来强化的）都记在 draw_log 里，日报和统计按它算。
 """
 
 from __future__ import annotations
@@ -13,7 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .gacha import RARITY_RANK, DrawResult
+from .gacha import LEVEL_RANK, TIER_RANK, DrawResult
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS megumi (
@@ -66,6 +70,18 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS draw_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id   TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    day        TEXT NOT NULL,
+    variant    TEXT NOT NULL,
+    tier       TEXT NOT NULL,
+    outcome    TEXT NOT NULL,  -- new / enhance / max
+    level      TEXT NOT NULL DEFAULT 'A'  -- 这一抽之后她的强化等级
+);
+CREATE INDEX IF NOT EXISTS idx_draw_log_day ON draw_log (group_id, day);
+
 CREATE TABLE IF NOT EXISTS group_info (
     group_id         TEXT PRIMARY KEY,
     umo              TEXT NOT NULL DEFAULT '',
@@ -96,7 +112,7 @@ NEW_COLUMNS = [
     ("player", "gift_count", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "gift_date", "TEXT NOT NULL DEFAULT ''"),
     ("player", "dispatch_success", "INTEGER NOT NULL DEFAULT 0"),  # 1.3：派遣成功次数，用于解锁区域
-    ("dex", "best_rank", "INTEGER NOT NULL DEFAULT 0"),  # 1.4：见过的最高评级，用于解锁惠惠档案
+    ("dex", "best_rank", "INTEGER NOT NULL DEFAULT 0"),  # 1.4：强化到过的最高等级（2.0 以前是见过的最高评级），用于解锁惠惠档案
     ("player", "fest_pity", "INTEGER NOT NULL DEFAULT 0"),  # 1.5：本次活动连续没出限定的抽数
     ("player", "fest_key", "TEXT NOT NULL DEFAULT ''"),      # 1.5：fest_pity 属于哪一场活动
     ("player", "task_date", "TEXT NOT NULL DEFAULT ''"),     # 1.6：每日任务
@@ -105,6 +121,8 @@ NEW_COLUMNS = [
     ("player", "task_duel", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "task_done", "TEXT NOT NULL DEFAULT ''"),     # 已领取奖励的任务，逗号分隔
     ("megumi", "dispatch_event", "INTEGER NOT NULL DEFAULT 0"),  # 1.6：在丰收日出发的派遣
+    ("megumi", "tier", "TEXT NOT NULL DEFAULT ''"),  # 2.0：稀有度 R/SR/SSR/UR
+    ("megumi", "tier_rank", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 PLAYER_DEFAULTS = {
@@ -117,7 +135,7 @@ PLAYER_DEFAULTS = {
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
-                 "gifted_at", "dispatch_region", "dispatch_event"}
+                 "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank"}
 
 
 class Storage:
@@ -238,20 +256,24 @@ class Storage:
     def insert_megumi(self, gid: str, uid: str, result: DrawResult, today: str) -> int:
         with self._lock, self._conn:
             cur = self._conn.execute(
-                "INSERT INTO megumi (group_id, user_id, drawer_id, variant, rarity, rarity_rank,"
-                " data_json, created_at, draw_date) VALUES (?,?,?,?,?,?,?,?,?)",
-                (gid, uid, uid, result.variant, result.rarity, RARITY_RANK[result.rarity],
+                "INSERT INTO megumi (group_id, user_id, drawer_id, variant, rarity, rarity_rank, tier, tier_rank,"
+                " data_json, created_at, draw_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (gid, uid, uid, result.variant, result.level, LEVEL_RANK[result.level],
+                 result.tier, TIER_RANK.get(result.tier, 0),
                  json.dumps(result.to_dict(), ensure_ascii=False), int(time.time()), today),
             )
             return int(cur.lastrowid)
 
     @staticmethod
     def _row(r) -> dict:
+        result = DrawResult.from_dict(json.loads(r["data_json"]))
+        if r["tier"]:  # 稀有度以列为准（启动时按 templates.json 同步过）
+            result.tier = r["tier"]
         return {
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
-            "result": DrawResult.from_dict(json.loads(r["data_json"])),
+            "result": result,
         }
 
     def get_megumi(self, gid: str, draw_id: int) -> dict | None:
@@ -264,6 +286,7 @@ class Storage:
     def update_megumi(self, draw_id: int, result: DrawResult | None = None, **fields) -> None:
         if result is not None:
             fields["data_json"] = json.dumps(result.to_dict(), ensure_ascii=False)
+            fields["rarity"], fields["rarity_rank"] = result.level, LEVEL_RANK[result.level]
         bad = set(fields) - MEGUMI_FIELDS
         if bad:
             raise ValueError(f"unknown megumi fields: {bad}")
@@ -281,7 +304,7 @@ class Storage:
         if status:
             sql += " AND status=?"
             args.append(status)
-        sql += " ORDER BY rarity_rank DESC, id DESC"
+        sql += " ORDER BY tier_rank DESC, rarity_rank DESC, id DESC"
         if limit:
             sql += " LIMIT ?"
             args.append(limit)
@@ -289,25 +312,66 @@ class Storage:
             rows = self._conn.execute(sql, args).fetchall()
         return [self._row(r) for r in rows]
 
-    def count_by_rarity(self, gid: str, uid: str) -> dict[str, int]:
+    def owned_variant(self, gid: str, uid: str, variant: str) -> list[dict]:
+        """自己持有的同一变体（可能有多只，2.0 以前允许重复持有）。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT rarity, COUNT(*) AS n FROM megumi WHERE group_id=? AND user_id=? GROUP BY rarity",
+                "SELECT * FROM megumi WHERE group_id=? AND user_id=? AND variant=? ORDER BY rarity_rank DESC, id",
+                (gid, uid, variant),
+            ).fetchall()
+        return [self._row(r) for r in rows]
+
+    def count_by_tier(self, gid: str, uid: str) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT tier, COUNT(*) AS n FROM megumi WHERE group_id=? AND user_id=? GROUP BY tier",
                 (gid, uid),
             ).fetchall()
-        return {r["rarity"]: r["n"] for r in rows}
+        return {r["tier"]: r["n"] for r in rows}
 
-    def sss_drawn_on(self, gid: str, uid: str, day: str) -> int:
+    def ssr_drawn_on(self, gid: str, uid: str, day: str) -> int:
+        """这一天抽到 SSR 及以上的次数（包括重复抽到用来强化的）。"""
         with self._lock:
             return self._conn.execute(
-                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND drawer_id=? AND draw_date=? AND rarity='SSS'",
+                "SELECT COUNT(*) FROM draw_log WHERE group_id=? AND user_id=? AND day=? AND tier IN ('SSR', 'UR')",
                 (gid, uid, day),
             ).fetchone()[0]
+
+    def log_draw(self, gid: str, uid: str, day: str, result: DrawResult, outcome: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO draw_log (group_id, user_id, day, variant, tier, outcome, level) VALUES (?,?,?,?,?,?,?)",
+                (gid, uid, day, result.variant, result.tier, outcome, result.level),
+            )
+
+    def sync_tiers(self, tiers: dict[str, str]) -> int:
+        """按 templates.json 更新每只惠惠的稀有度；第一次升级到 2.0 时用旧数据补出抽卡记录。返回改了几只。"""
+        changed = 0
+        with self._lock, self._conn:
+            for variant, tier in tiers.items():
+                cur = self._conn.execute(
+                    "UPDATE megumi SET tier=?, tier_rank=? WHERE variant=? AND (tier<>? OR tier_rank<>?)",
+                    (tier, TIER_RANK[tier], variant, tier, TIER_RANK[tier]),
+                )
+                changed += cur.rowcount
+            self._conn.execute("UPDATE megumi SET tier='R', tier_rank=0 WHERE tier=''")
+            if self._conn.execute("SELECT value FROM meta WHERE key='draw_log_backfill'").fetchone() is None:
+                self._conn.execute(
+                    "INSERT INTO draw_log (group_id, user_id, day, variant, tier, outcome, level)"
+                    " SELECT group_id, drawer_id, draw_date, variant, tier, 'new', rarity FROM megumi ORDER BY id"
+                )
+                self._conn.execute("INSERT INTO meta (key, value) VALUES ('draw_log_backfill', '1')")
+        return changed
+
+    def prune_draw_log(self, before_day: str) -> int:
+        """删掉 before_day 之前的抽卡记录（日报和统计只用最近几天）。"""
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM draw_log WHERE day < ?", (before_day,)).rowcount
 
     # ---------- 图鉴 ----------
 
     def add_dex(self, gid: str, uid: str, variant: str, rank: int = 0) -> bool:
-        """记入图鉴并更新见过的最高评级，返回是否是第一次获得。"""
+        """记入图鉴并更新强化到过的最高等级，返回是否是第一次获得。"""
         with self._lock, self._conn:
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO dex (group_id, user_id, variant, best_rank) VALUES (?,?,?,?)",
@@ -322,7 +386,7 @@ class Storage:
             return first
 
     def dex_best(self, gid: str, uid: str, variant: str) -> int | None:
-        """见过的最高评级；没遇到过返回 None。"""
+        """强化到过的最高等级；没遇到过返回 None。"""
         with self._lock:
             r = self._conn.execute(
                 "SELECT best_rank FROM dex WHERE group_id=? AND user_id=? AND variant=?", (gid, uid, variant)
@@ -374,26 +438,27 @@ class Storage:
     # ---------- 排行与日报 ----------
 
     def ranking(self, gid: str, limit: int = 10) -> list[dict]:
-        """本群排行：SSS 数量优先，其次图鉴种类数，再次持有总数。"""
+        """本群排行：持有的 SSR 以上种类数优先，其次图鉴种类数，再次强化满级的数量。"""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT h.user_id, COALESCE(p.name, '') AS name, COALESCE(p.title, '') AS title,"
-                " SUM(h.rarity='SSS') AS sss,"
+                " COUNT(DISTINCT CASE WHEN h.tier_rank>=2 THEN h.variant END) AS ssr,"
                 " (SELECT COUNT(*) FROM dex d WHERE d.group_id=h.group_id AND d.user_id=h.user_id) AS kinds,"
-                " COUNT(*) AS total"
+                " SUM(h.rarity='SSS') AS maxed, COUNT(*) AS total"
                 " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.user_id"
                 " WHERE h.group_id=? GROUP BY h.user_id"
-                " ORDER BY sss DESC, kinds DESC, total DESC LIMIT ?",
+                " ORDER BY ssr DESC, kinds DESC, maxed DESC, total DESC LIMIT ?",
                 (gid, limit),
             ).fetchall()
         return [dict(r) for r in rows]
 
     def day_draws(self, gid: str, day: str) -> list[dict]:
+        """这一天的每一抽：user_id, name, variant, tier, outcome, level。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT h.drawer_id AS user_id, COALESCE(p.name, '') AS name, h.variant, h.rarity"
-                " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.drawer_id"
-                " WHERE h.group_id=? AND h.draw_date=? ORDER BY h.id",
+                "SELECT l.user_id, COALESCE(p.name, '') AS name, l.variant, l.tier, l.outcome, l.level"
+                " FROM draw_log l LEFT JOIN player p ON p.group_id=l.group_id AND p.user_id=l.user_id"
+                " WHERE l.group_id=? AND l.day=? ORDER BY l.id",
                 (gid, day),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -435,14 +500,17 @@ class Storage:
                 "SELECT COUNT(*) AS n, COALESCE(SUM(crystals), 0) AS c FROM player WHERE group_id=?", (gid,)
             ).fetchone()
             draws = self._conn.execute(
-                "SELECT rarity, COUNT(*) AS n FROM megumi WHERE group_id=? GROUP BY rarity", (gid,)
+                "SELECT tier, COUNT(*) AS n FROM megumi WHERE group_id=? GROUP BY tier", (gid,)
             ).fetchall()
+            maxed = self._conn.execute(
+                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND rarity='SSS'", (gid,)
+            ).fetchone()[0]
             out = self._conn.execute(
                 "SELECT COUNT(*) FROM megumi WHERE group_id=? AND status='dispatch'", (gid,)
             ).fetchone()[0]
-        by_rarity = {r["rarity"]: r["n"] for r in draws}
-        return {"players": players["n"], "crystals": players["c"], "held": sum(by_rarity.values()),
-                "by_rarity": by_rarity, "dispatching": out}
+        by_tier = {r["tier"]: r["n"] for r in draws}
+        return {"players": players["n"], "crystals": players["c"], "held": sum(by_tier.values()),
+                "by_tier": by_tier, "maxed": maxed, "dispatching": out}
 
     # ---------- 群信息 ----------
 
