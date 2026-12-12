@@ -26,7 +26,7 @@ REROLL_COST = {"R": 3, "SR": 8, "SSR": 20, "UR": 40}
 DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
 DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
 WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 200)}
-UNLUCKY_STREAK = 40
+UNLUCKY_STREAK = 200  # 保底抽数 ≤ 200 时不可能连续这么多抽不出 SSR
 # 性格克制环：每个性格克制下一个，最后一个克制第一个
 COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
                 "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
