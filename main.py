@@ -494,12 +494,12 @@ class MegumiAdventure(Star):
             yield event.plain_result("已关闭本群的惠惠大陆大冒险，数据会保留，重新开启后可以继续。")
         elif action == "状态":
             limit = int(self._cfg("daily_limit", 10))
-            pity = int(self._cfg("pity_threshold", 50))
+            pity = int(self._cfg("pity_threshold", 80))
             yield event.plain_result(
                 f"本群状态：{'已开启' if enabled else '未开启'}\n"
                 f"每日次数：{limit if limit > 0 else '不限'} · 冷却 {self._cfg('cooldown_seconds', 10)} 秒\n"
                 f"保底：{f'{pity} 抽内必出 SSR' if pity > 0 else '关闭'}\n"
-                f"稀有度权重 R/SR/SSR：{self._cfg('rate_r', 77)}/{self._cfg('rate_sr', 20)}/{self._cfg('rate_ssr', 3)}"
+                f"稀有度权重 R/SR/SSR：{self._cfg('rate_r', 83.5)}/{self._cfg('rate_sr', 15)}/{self._cfg('rate_ssr', 1.5)}"
                 f" · 隐藏款 UR {self._cfg('hidden_rate', 0.2)}%\n"
                 f"出图模式：{self._render_label()} · "
                 f"日报：{self._cfg('daily_report_time', '09:00') if self._cfg('daily_report', True) else '关闭'}\n"

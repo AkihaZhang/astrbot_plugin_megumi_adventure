@@ -23,7 +23,7 @@ STAT_RANGE = {"R": (1, 6), "SR": (2, 7), "SSR": (3, 8), "UR": (4, 9)}
 # 爆裂值档位：(上限, 名称)
 BURST_TIERS = [(20, "微弱"), (40, "普通"), (60, "充盈"), (80, "澎湃"), (100, "⭐爆裂")]
 TOP_BURST_TIER = BURST_TIERS[-1][1]
-DEFAULT_WEIGHTS = {"R": 77.0, "SR": 20.0, "SSR": 3.0}
+DEFAULT_WEIGHTS = {"R": 83.5, "SR": 15.0, "SSR": 1.5}
 
 
 def burst_tier(value: int) -> str:
@@ -271,7 +271,7 @@ class GachaEngine:
         self,
         templates: Templates,
         weights: dict[str, float] | None = None,
-        pity_threshold: int = 50,
+        pity_threshold: int = 80,
         festival_rate: float = 0.5,
         enable_festival: bool = True,
         hidden_rate: float = 0.002,

@@ -25,7 +25,7 @@ CRYSTAL_VALUE = {"R": 3, "SR": 8, "SSR": 25, "UR": 50}
 REROLL_COST = {"R": 3, "SR": 8, "SSR": 20, "UR": 40}
 DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
 DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
-WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 60)}
+WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 200)}
 UNLUCKY_STREAK = 40
 # 性格克制环：每个性格克制下一个，最后一个克制第一个
 COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
@@ -138,9 +138,9 @@ class MegumiService:
     def engine(self) -> GachaEngine:
         return GachaEngine(
             self.t,
-            weights={"R": self.cfg_float("rate_r", 77), "SR": self.cfg_float("rate_sr", 20),
-                     "SSR": self.cfg_float("rate_ssr", 3)},
-            pity_threshold=self.cfg_int("pity_threshold", 50),
+            weights={"R": self.cfg_float("rate_r", 83.5), "SR": self.cfg_float("rate_sr", 15),
+                     "SSR": self.cfg_float("rate_ssr", 1.5)},
+            pity_threshold=self.cfg_int("pity_threshold", 80),
             festival_rate=self.cfg_float("festival_rate", 50) / 100,
             enable_festival=bool(self._cfg("enable_festival", True)),
             hidden_rate=self.cfg_float("hidden_rate", 0.2) / 100,
@@ -264,7 +264,7 @@ class MegumiService:
             fest_pity=fest_pity if fest else p["fest_pity"], fest_key=fest_key or p["fest_key"],
         )
         achs = self.check_achievements(gid, uid, got["result"])
-        pity_threshold = self.cfg_int("pity_threshold", 50)
+        pity_threshold = self.cfg_int("pity_threshold", 80)
         return dict(got, **{
             "achievements": achs, "used_bonus": use_bonus, "bonus_left": bonus_left, "title": p["title"],
             "remaining": daily - new_count if daily > 0 else None, "first_ever": p["total_draws"] == 0,
@@ -511,7 +511,7 @@ class MegumiService:
             enh = sum(1 for x in rows if x["outcome"] == "enhance")
             lines.append(f"今日：{players} 人冒险 {n} 次（其中 {enh} 次重复抽到用来强化）")
             lines.append("今日出率：" + " ".join(
-                f"{t} {c[t] * 100 / n:.0f}%（设定 {weights[t] * 100 / total_w:.0f}%）" for t in reversed(ROLL_TIERS)))
+                f"{t} {c[t] * 100 / n:.0f}%（设定 {round(weights[t] * 100 / total_w, 1):g}%）" for t in reversed(ROLL_TIERS)))
             if c["UR"]:
                 lines.append(f"今日 UR：{c['UR']} 次")
         else:
@@ -608,7 +608,7 @@ class MegumiService:
         p = self.db.get_player(gid, uid, today)
         daily = self.cfg_int("daily_limit", 10)
         ex_max = self.cfg_int("exchange_daily_max", 5)
-        pity = self.cfg_int("pity_threshold", 50)
+        pity = self.cfg_int("pity_threshold", 80)
         dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
         return Reply("bag", {
             "owner": name, "title": p["title"], "crystals": p["crystals"],
@@ -694,7 +694,7 @@ class MegumiService:
         key, default = WISH_COST.get(v.tier, WISH_COST["SSR"])
         cost = self.cfg_int(key, default)
         if off_season:
-            cost = max(cost, self.cfg_int("wish_cost_offseason", 60))
+            cost = max(cost, self.cfg_int("wish_cost_offseason", 200))
         if p["crystals"] < cost:
             extra = "（限定变体在活动期以外许愿更贵）" if off_season else ""
             return msg(f"许愿 {v.tier}【{v.name}】需要 {cost} 个惠惠结晶{extra}，你只有 {p['crystals']} 个。")
@@ -802,7 +802,7 @@ class MegumiService:
         before = {x.key for x in self.t.unlocked_regions(p["dispatch_success"])}
         crystals = draws = successes = 0
         events, finds = [], []
-        pole_rate = self.cfg_float("pole_hidden_rate", 5) / 100
+        pole_rate = self.cfg_float("pole_hidden_rate", 1) / 100
         for row in ready:
             r: DrawResult = row["result"]
             region = self.t.region(row.get("dispatch_region") or "north_gate")

@@ -73,23 +73,23 @@
     "type": "int",
     "description": "保底抽数",
     "hint": "N 抽内必出一只 SSR，出了 SSR 后重新计数；0 关闭保底。",
-    "default": 50
+    "default": 80
   },
   "rate_r": {
     "type": "float",
     "description": "R 权重",
     "hint": "三档权重会自动换算成概率，不必加起来等于 100。",
-    "default": 77
+    "default": 83.5
   },
   "rate_sr": {
     "type": "float",
     "description": "SR 权重",
-    "default": 20
+    "default": 15
   },
   "rate_ssr": {
     "type": "float",
     "description": "SSR 权重",
-    "default": 3
+    "default": 1.5
   },
   "hidden_rate": {
     "type": "float",
@@ -139,13 +139,13 @@
   "wish_cost_ssr": {
     "type": "int",
     "description": "许愿 SSR 变体需要的结晶",
-    "default": 60
+    "default": 200
   },
   "wish_cost_offseason": {
     "type": "int",
     "description": "活动期以外许愿限定变体需要的结晶",
     "hint": "活动期内许愿限定和常驻一样按稀有度计价；活动期以外取两者中较高的。",
-    "default": 60
+    "default": 200
   },
   "dispatch_hours": {
     "type": "float",
@@ -160,7 +160,7 @@
   "pole_hidden_rate": {
     "type": "float",
     "description": "极点派遣成功时带回隐藏款的概率（%）",
-    "default": 5
+    "default": 1
   },
   "duel_daily": {
     "type": "int",

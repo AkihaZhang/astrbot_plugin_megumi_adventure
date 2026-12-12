@@ -48,12 +48,12 @@ class GachaTest(unittest.TestCase):
         eng = GachaEngine(T, pity_threshold=0, rng=random.Random(1))
         n = 100_000
         c = Counter(eng.roll_tier(0)[0] for _ in range(n))
-        for t, expect in {"R": 0.77, "SR": 0.20, "SSR": 0.03}.items():
+        for t, expect in {"R": 0.835, "SR": 0.15, "SSR": 0.015}.items():
             self.assertAlmostEqual(c[t] / n, expect, delta=0.01, msg=t)
 
     def test_weights_fallback(self):
         eng = GachaEngine(T, weights={"R": 0, "SR": 0, "SSR": 0})
-        self.assertEqual(eng.weights["R"], 77.0)
+        self.assertEqual(eng.weights["R"], 83.5)
 
     def test_pity(self):
         eng = GachaEngine(T, weights=ONLY["R"], pity_threshold=50, hidden_rate=0, rng=random.Random(2))
@@ -252,7 +252,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.draw("u4").kind, "draw")
 
     def test_exchange_wish_reroll_decompose(self):
-        self.db.add_crystals("g1", "u1", 100)
+        self.db.add_crystals("g1", "u1", 300)
         r = self.svc.exchange("g1", "u1", 2)
         self.assertIn("获得 2 次", r.data["text"])
         self.assertEqual(self.player()["bonus_draws"], 2)
@@ -399,7 +399,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_default_region_is_home_when_unlocked(self):
         self.cfg.update(daily_limit=0, dispatch_max=5)
-        self.db.add_crystals("g1", "u1", 100)
+        self.db.add_crystals("g1", "u1", 200)
         self.svc.wish("g1", "u1", "魔女")
         a = self.draw().data["id"]  # 魔女，故乡魔法区（未解锁）
         self.assertIn("【惠惠大陆北部门户区】", self.svc.dispatch("g1", "u1", a).data["text"])
@@ -613,9 +613,9 @@ class ServiceTest(unittest.TestCase):
 
     def test_offseason_wish_cost(self):
         self.clock.t = datetime(2026, 11, 20, 12, 0, tzinfo=TZ)
-        self.db.add_crystals("g1", "u1", 59)
+        self.db.add_crystals("g1", "u1", 199)
         r = self.svc.wish("g1", "u1", "圣诞")
-        self.assertIn("需要 60 个惠惠结晶", r.data["text"])
+        self.assertIn("需要 200 个惠惠结晶", r.data["text"])
         self.db.add_crystals("g1", "u1", 1)
         self.assertIn("活动期以外", self.svc.wish("g1", "u1", "圣诞").data["text"])
         self.assertEqual(self.player()["crystals"], 0)
@@ -713,7 +713,8 @@ class ServiceTest(unittest.TestCase):
         self.draw("u2")
         t = self.svc.stats("g1").data["text"]
         self.assertIn("今日：2 人冒险 5 次", t)
-        self.assertIn("设定 77%", t)
+        self.assertIn("SSR 0%（设定 1.5%）", t)
+        self.assertIn("设定 83.5%", t)
         self.assertIn("玩家 2 人", t)
         self.assertIn("今日丰收日", t)
 
@@ -731,8 +732,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(cfg["daily_limit"], 10)
         self.assertEqual(cfg["festival_rate"], 25)
         self.assertEqual(cfg["hidden_rate"], 0.2)  # 0.3 → 0.5 → 0.2
-        self.assertEqual((cfg["rate_r"], cfg["rate_sr"], cfg["rate_ssr"]), (77, 20, 3))
-        self.assertEqual(len(changed), 6)
+        self.assertEqual((cfg["rate_r"], cfg["rate_sr"], cfg["rate_ssr"]), (83.5, 15, 1.5))
+        self.assertEqual(len(changed), 9)
         cfg["daily_limit"] = 5  # 迁移只执行一次，之后管理员改回 5 也不会被覆盖
         self.assertEqual(migrate_config(cfg, self.db), [])
         self.assertEqual(cfg["daily_limit"], 5)

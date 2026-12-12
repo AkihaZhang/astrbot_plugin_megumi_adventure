@@ -19,6 +19,9 @@ CONFIG_MIGRATIONS = [
     ("2.0.0-defaults", {"festival_rate": (35, 50)}),
     # 2.0.1：出货率下调
     ("2.0.1-rates", {"rate_r": (60, 77), "rate_sr": (32, 20), "rate_ssr": (8, 3), "hidden_rate": (0.5, 0.2)}),
+    # 2.0.2：出货率再下调，许愿 SSR 涨价
+    ("2.0.2-rates", {"rate_r": (77, 83.5), "rate_sr": (20, 15), "rate_ssr": (3, 1.5), "pity_threshold": (50, 80),
+                     "wish_cost_ssr": (60, 200), "wish_cost_offseason": (60, 200), "pole_hidden_rate": (5, 1)}),
 ]
 
 
