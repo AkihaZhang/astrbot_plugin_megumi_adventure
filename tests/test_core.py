@@ -738,19 +738,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(migrate_config(cfg, self.db), [])
         self.assertEqual(cfg["daily_limit"], 5)
 
-    def test_unlucky_needs_200_in_a_row(self):
-        self.cfg.update(daily_limit=0, pity_threshold=0, **self.ONLY_R)
+    def test_unlucky_needs_70_in_a_row(self):
+        """默认保底下也能拿到：第 69 抽没有，第 70 抽解锁。"""
+        self.cfg.update(daily_limit=0, **self.ONLY_R)
         self.draw()
-        self.db.update_player("g1", "u1", no_ss_streak=198)
-        self.assertNotIn("非酋认证", [a["name"] for a in self.draw().data["achievements"]])  # 第 199 抽
-        d = self.draw().data
-        self.assertIn("非酋认证", [a["name"] for a in d["achievements"]])
-        # 保底 201：连续 200 抽不出后仍能拿到，下一抽必出 SSR 并清零
-        self.cfg["pity_threshold"] = 201
-        self.db.update_player("g1", "u2", pity=199, no_ss_streak=199)
-        self.assertIn("非酋认证", [a["name"] for a in self.draw("u2").data["achievements"]])
-        self.assertEqual(self.draw("u2").data["result"].tier, "SSR")
-        self.assertEqual(self.player("u2")["no_ss_streak"], 0)
+        self.db.update_player("g1", "u1", pity=68, no_ss_streak=68)
+        self.assertNotIn("非酋认证", [a["name"] for a in self.draw().data["achievements"]])
+        self.assertIn("非酋认证", [a["name"] for a in self.draw().data["achievements"]])
 
     def test_achievements_and_title(self):
         d = self.draw().data
