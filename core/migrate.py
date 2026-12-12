@@ -17,6 +17,8 @@ CONFIG_MIGRATIONS = [
                         "hidden_rate": (0.3, 0.5), "pole_hidden_rate": (3, 5)}),
     # 2.0：festival_rate 从「多少抽进入限定池」改成「抽到的这一档里出限定的概率」
     ("2.0.0-defaults", {"festival_rate": (35, 50)}),
+    # 2.0.1：出货率下调
+    ("2.0.1-rates", {"rate_r": (60, 77), "rate_sr": (32, 20), "rate_ssr": (8, 3), "hidden_rate": (0.5, 0.2)}),
 ]
 
 

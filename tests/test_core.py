@@ -48,12 +48,12 @@ class GachaTest(unittest.TestCase):
         eng = GachaEngine(T, pity_threshold=0, rng=random.Random(1))
         n = 100_000
         c = Counter(eng.roll_tier(0)[0] for _ in range(n))
-        for t, expect in {"R": 0.60, "SR": 0.32, "SSR": 0.08}.items():
+        for t, expect in {"R": 0.77, "SR": 0.20, "SSR": 0.03}.items():
             self.assertAlmostEqual(c[t] / n, expect, delta=0.01, msg=t)
 
     def test_weights_fallback(self):
         eng = GachaEngine(T, weights={"R": 0, "SR": 0, "SSR": 0})
-        self.assertEqual(eng.weights["R"], 60.0)
+        self.assertEqual(eng.weights["R"], 77.0)
 
     def test_pity(self):
         eng = GachaEngine(T, weights=ONLY["R"], pity_threshold=50, hidden_rate=0, rng=random.Random(2))
@@ -64,6 +64,16 @@ class GachaTest(unittest.TestCase):
             pity = eng.next_pity(pity, r)
         r = eng.draw(pity, NORMAL_DAY)
         self.assertEqual((r.tier, r.pity_triggered), ("SSR", True))
+
+    def test_pity_resets_on_any_ssr(self):
+        """不管是保底出的、自己抽出的 SSR，还是隐藏款 UR，计数都清零；R/SR 继续累加。"""
+        eng = GachaEngine(T, pity_threshold=50, hidden_rate=0, rng=random.Random(4))
+        for tier, expected in (("R", 31), ("SR", 31), ("SSR", 0), ("UR", 0)):
+            v = next(x for x in T.variants if x.tier == tier) if tier != "UR" else T.hidden[0]
+            self.assertEqual(eng.next_pity(30, eng.build(v)), expected, tier)
+        lucky = GachaEngine(T, weights=ONLY["SSR"], pity_threshold=50, hidden_rate=0, rng=random.Random(5))
+        r = lucky.draw(30, NORMAL_DAY)
+        self.assertEqual((r.tier, r.pity_triggered, lucky.next_pity(30, r)), ("SSR", False, 0))
 
     def test_new_draw_ranges(self):
         """新抽到的都是强化 A：五维按稀有度的范围，还没有性格、好感度、爆裂值。"""
@@ -703,7 +713,7 @@ class ServiceTest(unittest.TestCase):
         self.draw("u2")
         t = self.svc.stats("g1").data["text"]
         self.assertIn("今日：2 人冒险 5 次", t)
-        self.assertIn("设定 60%", t)
+        self.assertIn("设定 77%", t)
         self.assertIn("玩家 2 人", t)
         self.assertIn("今日丰收日", t)
 
@@ -715,12 +725,14 @@ class ServiceTest(unittest.TestCase):
         conn = sqlite3.connect(dst)
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM megumi").fetchone()[0], 1)
         conn.close()
-        cfg = {"daily_limit": 5, "festival_rate": 25, "hidden_rate": "0.3"}  # 25 是管理员自己改的
+        cfg = {"daily_limit": 5, "festival_rate": 25, "hidden_rate": "0.3",  # 25 是管理员自己改的
+               "rate_r": 60, "rate_sr": 32.0, "rate_ssr": 8}
         changed = migrate_config(cfg, self.db)
         self.assertEqual(cfg["daily_limit"], 10)
         self.assertEqual(cfg["festival_rate"], 25)
-        self.assertEqual(cfg["hidden_rate"], 0.5)
-        self.assertEqual(len(changed), 2)
+        self.assertEqual(cfg["hidden_rate"], 0.2)  # 0.3 → 0.5 → 0.2
+        self.assertEqual((cfg["rate_r"], cfg["rate_sr"], cfg["rate_ssr"]), (77, 20, 3))
+        self.assertEqual(len(changed), 6)
         cfg["daily_limit"] = 5  # 迁移只执行一次，之后管理员改回 5 也不会被覆盖
         self.assertEqual(migrate_config(cfg, self.db), [])
         self.assertEqual(cfg["daily_limit"], 5)

@@ -79,23 +79,23 @@
     "type": "float",
     "description": "R 权重",
     "hint": "三档权重会自动换算成概率，不必加起来等于 100。",
-    "default": 60
+    "default": 77
   },
   "rate_sr": {
     "type": "float",
     "description": "SR 权重",
-    "default": 32
+    "default": 20
   },
   "rate_ssr": {
     "type": "float",
     "description": "SSR 权重",
-    "default": 8
+    "default": 3
   },
   "hidden_rate": {
     "type": "float",
     "description": "隐藏款概率（%）",
     "hint": "隐藏款稀有度是 UR，在抽稀有度之前单独判定。",
-    "default": 0.5
+    "default": 0.2
   },
   "enable_festival": {
     "type": "bool",

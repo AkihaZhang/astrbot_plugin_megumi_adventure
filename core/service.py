@@ -138,12 +138,12 @@ class MegumiService:
     def engine(self) -> GachaEngine:
         return GachaEngine(
             self.t,
-            weights={"R": self.cfg_float("rate_r", 60), "SR": self.cfg_float("rate_sr", 32),
-                     "SSR": self.cfg_float("rate_ssr", 8)},
+            weights={"R": self.cfg_float("rate_r", 77), "SR": self.cfg_float("rate_sr", 20),
+                     "SSR": self.cfg_float("rate_ssr", 3)},
             pity_threshold=self.cfg_int("pity_threshold", 50),
             festival_rate=self.cfg_float("festival_rate", 50) / 100,
             enable_festival=bool(self._cfg("enable_festival", True)),
-            hidden_rate=self.cfg_float("hidden_rate", 0.5) / 100,
+            hidden_rate=self.cfg_float("hidden_rate", 0.2) / 100,
             rng=self.rng,
         )
 
