@@ -488,6 +488,18 @@
     "hint": "24 小时制，例如 09:00。",
     "default": "09:00"
   },
+  "update_notice": {
+    "type": "bool",
+    "description": "插件更新后在群里发更新公告",
+    "hint": "插件升级（版本号变了）大约一分钟后，在每个已开启的群里发一条公告，每个版本只发一次；刚开启的群不会收到。关闭后不再自动发，管理员仍可以在群里发「惠惠管理 更新公告」手动发。",
+    "default": true
+  },
+  "update_notice_text": {
+    "type": "text",
+    "description": "更新公告的文字",
+    "hint": "{version} 会换成版本号，{changes} 会换成这次更新给玩家看的内容（自动从更新日志里取，跳过只和后台配置有关的条目）。直接写死的文字每次更新都会照发，所以建议保留 {changes}。留空就用默认文字。",
+    "default": "📢 惠惠大陆大冒险更新到 v{version} 啦！\n{changes}\n发送「惠惠帮助」查看全部指令。"
+  },
   "allow_group_admin": {
     "type": "bool",
     "description": "允许群主和群管理员使用「惠惠管理」",

@@ -10,19 +10,21 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .core import cards, render
+from .core import cards, notice, render
 from .core.gacha import Templates
 from .core.migrate import migrate_config
 from .core.service import MegumiService, Reply
 from .core.storage import Storage
 
 PLUGIN_NAME = "astrbot_plugin_megumi_adventure"
-TEMPLATES_PATH = Path(__file__).parent / "resources" / "templates.json"
+PLUGIN_DIR = Path(__file__).parent
+TEMPLATES_PATH = PLUGIN_DIR / "resources" / "templates.json"
 # aiocqhttp 会把 @别人 写成 " @昵称(QQ号) " 混进纯文本，解析参数前先去掉
 MENTION_RE = re.compile(r"@[^@\n]*?\(\d+\)")
 
 
 DOMAIN_TICK_MINUTES = 5  # 惠惠领域每几分钟结算一次建筑工产出
+NOTICE_MAX_TRIES = 10    # 更新公告发不出去（比如机器人刚启动还没连上）时最多重试几分钟
 
 class MegumiAdventure(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -41,6 +43,10 @@ class MegumiAdventure(Star):
             logger.info(f"[惠惠] 已按 templates.json 更新 {changed} 只惠惠的稀有度")
         self._lock = asyncio.Lock()
         self._report_task: asyncio.Task | None = None
+        self.version = notice.read_version(PLUGIN_DIR / "metadata.yaml")
+        self.changelog = notice.load_changelog(PLUGIN_DIR / "CHANGELOG.md")
+        self._notice_tries: dict[str, int] = {}
+        self._notice_done = False
 
     async def initialize(self):
         self._report_task = asyncio.create_task(self._report_loop())
@@ -204,7 +210,7 @@ class MegumiAdventure(Star):
         return event.chain_result([Comp.At(qq=event.get_sender_id()), Comp.Plain("\n" + text)])
 
     def _touch(self, event: AstrMessageEvent, gid: str):
-        self.storage.touch_group(gid, event.unified_msg_origin)
+        self.storage.touch_group(gid, event.unified_msg_origin, self.version)
 
     # ---------- 玩家指令 ----------
 
@@ -604,6 +610,14 @@ class MegumiAdventure(Star):
                 logger.warning(f"[惠惠] 测速失败：{e}")
                 text = f"测速失败：{e}"
             yield event.plain_result(text + f"\n当前出图模式：{self._render_label()}")
+        elif action == "更新公告":
+            ver = (args[1] if len(args) > 1 else self.version).removeprefix("v")
+            if ver not in self.changelog:
+                yield event.plain_result(f"更新日志里没有 v{ver}。")
+                return
+            if ver == self.version:
+                await asyncio.to_thread(self.storage.set_notice_version, gid, ver)
+            yield event.plain_result(self._notice_text(ver, self.changelog[ver]))
         elif action == "删除":
             draw_id = self._num(" ".join(args[1:]))
             if draw_id is None:
@@ -612,7 +626,8 @@ class MegumiAdventure(Star):
             yield await self._reply(event, await self._call(self.svc.admin_delete, gid, draw_id))
         else:
             yield event.plain_result(
-                "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 发放次数 N @某人 | 发放结晶 N @某人 | 重置次数 @某人 | 删除 #编号")
+                "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 更新公告 [版本号] | 发放次数 N @某人 | 发放结晶 N @某人"
+                " | 重置次数 @某人 | 删除 #编号")
 
     # ---------- 日报 ----------
 
@@ -632,6 +647,11 @@ class MegumiAdventure(Star):
                     await asyncio.to_thread(self._backup_once_a_day)
                 except Exception as e:
                     logger.error(f"[惠惠] 数据库备份出错：{e}")
+                if not self._notice_done:
+                    try:
+                        await self._send_update_notices()
+                    except Exception as e:
+                        logger.error(f"[惠惠] 发送更新公告出错：{e}")
                 ticks += 1
                 if ticks % DOMAIN_TICK_MINUTES == 0:
                     try:
@@ -644,6 +664,43 @@ class MegumiAdventure(Star):
                 break
             except Exception as e:
                 logger.error(f"[惠惠] 日报发送出错：{e}")
+
+    def _notice_text(self, version: str, items: list[str]) -> str:
+        return notice.compose(str(self._cfg("update_notice_text", "") or ""), version, items)
+
+    async def _send_update_notices(self):
+        """插件升级后，给每个还没收到这一版公告的群发一次（插件加载一分钟后开始，发不出去就每分钟重试）。"""
+        if not self.version:
+            self._notice_done = True
+            return
+        whitelist = set(self._whitelist())
+        pending = [
+            g for g in await asyncio.to_thread(self.storage.groups)
+            if g["group_id"] in whitelist and g["umo"] and g.get("notice_version") != self.version
+        ]
+        enabled = bool(self._cfg("update_notice", True))
+        left = 0
+        for g in pending:
+            gid, last = g["group_id"], g.get("notice_version") or ""
+            newer = not last or notice.version_key(self.version) > notice.version_key(last)
+            if enabled and newer:
+                text = self._notice_text(self.version, notice.notes_since(self.changelog, last, self.version))
+                try:
+                    ok = await self.context.send_message(g["umo"], MessageChain(chain=[Comp.Plain(text)]))
+                except Exception as e:
+                    logger.warning(f"[惠惠] 群 {gid} 的更新公告发送失败：{e}")
+                    ok = False
+                if ok is False:
+                    tries = self._notice_tries[gid] = self._notice_tries.get(gid, 0) + 1
+                    if tries < NOTICE_MAX_TRIES:
+                        left += 1
+                        continue
+                    logger.warning(f"[惠惠] 群 {gid} 的 v{self.version} 更新公告重试 {tries} 次都没发出去，不再重试")
+                else:
+                    logger.info(f"[惠惠] 已向群 {gid} 发送 v{self.version} 更新公告")
+            # 关闭公告、版本回退或已经发出，都记成这一版处理过了，以后不再补发
+            await asyncio.to_thread(self.storage.set_notice_version, gid, self.version)
+        self._notice_done = left == 0
 
     async def _settle_domains(self):
         """定时给各群的建筑工记产出；有建筑建成就在群里公告。"""

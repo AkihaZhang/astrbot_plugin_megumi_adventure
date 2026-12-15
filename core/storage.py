@@ -152,6 +152,7 @@ NEW_COLUMNS = [
     ("player", "tavern_slots", "TEXT NOT NULL DEFAULT ''"),   # 2.2：今天的招募栏位（JSON）
     ("player", "tavern_free", "INTEGER NOT NULL DEFAULT 0"),  # 2.2：今天用掉的免费刷新次数
     ("player", "tavern_paid", "INTEGER NOT NULL DEFAULT 0"),  # 2.2：今天花结晶刷新的次数
+    ("group_info", "notice_version", "TEXT NOT NULL DEFAULT ''"),  # 2.3：这个群收到过更新公告的最新版本
 ]
 
 PLAYER_DEFAULTS = {
@@ -629,13 +630,18 @@ class Storage:
 
     # ---------- 群信息 ----------
 
-    def touch_group(self, gid: str, umo: str) -> None:
+    def touch_group(self, gid: str, umo: str, version: str = "") -> None:
+        """记下群的会话；新群直接记成已看过当前版本的公告（刚开始玩的群不用收「更新啦」）。"""
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT INTO group_info (group_id, umo) VALUES (?, ?)"
+                "INSERT INTO group_info (group_id, umo, notice_version) VALUES (?, ?, ?)"
                 " ON CONFLICT(group_id) DO UPDATE SET umo=excluded.umo",
-                (gid, umo),
+                (gid, umo, version),
             )
+
+    def set_notice_version(self, gid: str, version: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE group_info SET notice_version=? WHERE group_id=?", (version, gid))
 
     def groups(self) -> list[dict]:
         with self._lock:

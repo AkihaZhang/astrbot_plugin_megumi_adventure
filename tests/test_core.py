@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from core import cards, render  # noqa: E402
+from core import cards, notice, render  # noqa: E402
 from core.gacha import LEVELS, STAT_RANGE, GachaEngine, Templates, burst_tier  # noqa: E402
 from core.service import ACHIEVEMENTS, CRYSTAL_VALUE, MegumiService, Reply  # noqa: E402
 from core.storage import Storage  # noqa: E402
@@ -1292,6 +1292,53 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(len(db.day_draws("g", "2026-11-30")), 1)
             db.close()
             Storage(path).close()  # 重复打开不报错
+
+
+class NoticeTest(unittest.TestCase):
+    LOG = notice.load_changelog(ROOT / "CHANGELOG.md")
+
+    def test_changelog_has_current_version(self):
+        ver = notice.read_version(ROOT / "metadata.yaml")
+        self.assertRegex(ver, r"^\d+\.\d+\.\d+$")
+        self.assertTrue(self.LOG.get(ver), "CHANGELOG.md 里缺当前版本给玩家看的条目")
+
+    def test_only_player_lines(self):
+        items = self.LOG["2.2.0"]
+        self.assertEqual(len(items), 4)  # 一级条目 5 条，去掉 WebUI 那条
+        self.assertFalse(any(i.startswith(("WebUI", "配置")) for i in items))
+        self.assertFalse(any("酒鬼惠惠" in i for i in items), "子条目不应该进公告")
+        self.assertEqual(self.LOG["2.1.1"], [])  # 只改了配置说明
+        self.assertEqual(len(self.LOG["2.3.0"]), 1)  # 管理员和 WebUI 两条不发
+
+    def test_notes_since(self):
+        log = self.LOG
+        self.assertEqual(notice.notes_since(log, "", "2.2.0"), log["2.2.0"])
+        self.assertEqual(notice.notes_since(log, "2.0.5", "2.2.0"), log["2.2.0"] + log["2.1.1"] + log["2.1.0"])
+        self.assertEqual(notice.notes_since(log, "2.2.0", "2.2.0"), [])
+        self.assertEqual(notice.version_key("v2.10.0") > notice.version_key("2.9.9"), True)
+
+    def test_compose(self):
+        text = notice.compose("", "2.2.0", self.LOG["2.2.0"])
+        self.assertTrue(text.startswith("📢 惠惠大陆大冒险更新到 v2.2.0 啦！\n· 惠惠领域可以升级建筑了"))
+        self.assertTrue(text.endswith("发送「惠惠帮助」查看全部指令。"))
+        self.assertIn(notice.NO_CHANGES, notice.compose("  ", "2.1.1", []))
+        # 自定义文字里别的花括号原样保留，不会报错
+        self.assertEqual(notice.compose("{群名} 更新 v{version}：{changes}", "9.9", ["a"]), "{群名} 更新 v9.9：· a")
+        self.assertEqual(notice.compose("今晚维护", "9.9", ["a"]), "今晚维护")
+        many = notice.compose("{changes}", "1", [str(i) for i in range(12)])
+        self.assertEqual(many.count("· "), notice.MAX_LINES)
+        self.assertTrue(many.endswith("……还有 4 项"))
+
+    def test_storage_notice_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Storage(Path(tmp) / "t.db")
+            db.touch_group("g1", "umo1", "2.3.0")  # 新群记成已看过当前版本
+            db.touch_group("g1", "umo2", "9.9.9")  # 老群再说话只更新会话，不动公告版本
+            g = db.groups()[0]
+            self.assertEqual((g["umo"], g["notice_version"]), ("umo2", "2.3.0"))
+            db.set_notice_version("g1", "2.4.0")
+            self.assertEqual(db.groups()[0]["notice_version"], "2.4.0")
+            db.close()
 
 
 if __name__ == "__main__":
