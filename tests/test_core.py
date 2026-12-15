@@ -491,6 +491,13 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(v[1]["text"], "")  # 没解锁的不泄露内容
         self.assertEqual(T.new_lore("猫娘惠惠", 1, 3), ["某些记录", "超级惠惠派对"])
         self.assertEqual(T.new_lore("猫娘惠惠", 3, 0), [])
+        # 适用职位是可选字段：护士写了，强化到 S 和生活轨迹一起解锁；猫娘没写就不出现
+        nurse = T.lore_view("护士惠惠", 1)
+        self.assertEqual([(x["field"], x["unlocked"]) for x in nurse],
+                         [("出身", True), ("生活轨迹", True), ("适用职位", True), ("某些记录", False), ("超级惠惠派对", False)])
+        self.assertEqual(nurse[2]["text"], "医护类")
+        self.assertEqual(T.new_lore("护士惠惠", 0, 1), ["生活轨迹", "适用职位"])
+        self.assertNotIn("适用职位", [x["field"] for x in v])
 
     def test_lore_unlock_by_level(self):
         self.cfg.update(daily_limit=0, pity_threshold=0)
