@@ -47,7 +47,7 @@ def _pil_version() -> str:
 
 
 def _cpu_name() -> str:
-    try:  # Linux 上能读到具体型号，比如 Intel(R) N100
+    try:  # Linux 上能从 /proc/cpuinfo 读到具体的 CPU 型号
         for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
             if line.lower().startswith("model name"):
                 return line.split(":", 1)[1].strip()
