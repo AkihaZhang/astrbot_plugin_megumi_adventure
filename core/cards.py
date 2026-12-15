@@ -11,7 +11,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from .gacha import STAT_NAMES, TIERS, DrawResult
-from .render import draw_extras, draw_footer, multi_note, multi_summary
+from .render import draw_extras, draw_footer, multi_note, multi_summary, tavern_foot
 from .service import Reply
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
@@ -224,6 +224,39 @@ DEX_TMPL = BASE_CSS + """
 </div>
 """
 
+TAVERN_TMPL = BASE_CSS + """
+<style>
+.tv .row { grid-template-columns: 1.4rem 2.4rem 1fr auto; }
+.tv .no { font-weight: 900; color: rgba(243,236,244,0.45); }
+.tv .row.sold { opacity: 0.4; }
+.tv .ex { font-size: 0.56rem; color: #f4c656; margin-left: 0.35rem; }
+.tv .right { text-align: right; }
+.tv .price { font-weight: 800; font-size: 0.78rem; }
+.tv .note { font-size: 0.58rem; color: rgba(243,236,244,0.55); }
+.tv .note.new { color: #f4c656; }
+</style>
+<div class="card r-{{ top }}">
+  <div class="head"><div style="flex:1">
+    <div class="kicker">{{ kicker }}</div>
+    <div class="name">惠惠酒馆</div>
+    <div class="tags">{% for t in tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>
+  </div></div>
+  {% if headline %}<div class="extra">{{ headline }}</div>{% endif %}
+  <div class="sec list tv">
+    {% for it in items %}
+    <div class="row {{ it.state }}"><span class="no">{{ it.no }}</span><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
+      <span>{{ it.variant }}{% if it.exclusive %}<span class="ex">酒馆专属</span>{% endif %}</span>
+      <span class="right"><div class="price">{{ '已招募' if it.state == 'sold' else it.price ~ ' 结晶' }}</div>
+      <div class="note {{ 'new' if it.state == 'new' }}">{{ it.note if it.state != 'sold' else '' }}</div></span></div>
+    {% endfor %}
+  </div>
+  <div class="sec lines">
+    {% for l in lines %}<div class="muted">{{ l }}</div>{% endfor %}
+  </div>
+  <div class="foot"><span>惠惠招募 栏位号 · 惠惠酒馆刷新</span><span>{{ owner }}</span></div>
+</div>
+"""
+
 RANK_TMPL = BASE_CSS + """
 <div class="card r-SSR">
   <div class="head"><div><div class="kicker">本群排行</div><div class="name">惠惠大陆冒险榜</div></div></div>
@@ -368,6 +401,8 @@ def _domain_data(d: dict) -> dict:
         names = "  ".join(f"#{m['id']} {m['variant']}（每小时 +{m['rate']:g}）" for m in d["mine"]) or "无"
         mine.append(f"你的建筑工 {len(d['mine'])}/{d['slots']}：{names}")
     mine.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做'} · 你累计贡献 {d['my_points']}")
+    if d.get("upcoming"):
+        mine.insert(0, "接下来：" + " → ".join(d["upcoming"]))
     news = [n.replace("🎉 ", "").replace("🎁 ", "").replace("🏰 ", "") for n in d.get("news") or []]
     return {
         "kicker": "本群惠惠领域" + (f" · 主基地 LV.{d['base'].split('LV.')[1].split()[0]}" if "LV." in d["base"] else ""),
@@ -378,6 +413,17 @@ def _domain_data(d: dict) -> dict:
     }
 
 
+def _tavern_data(d: dict) -> dict:
+    tiers = [it["tier"] for it in d["items"] if it["state"] != "sold"]
+    top = max(tiers, key=TIERS.index, default="SR")
+    lines = [tavern_foot(d), f"每个栏位：{d['rates']}"]
+    if d.get("exclusive"):
+        lines.append(f"酒馆专属：{d['exclusive']}")
+    return dict(d, top=top, kicker=f"惠惠领域 · 惠惠酒馆 LV.{d['level']}", lines=lines,
+                tags=[f"结晶 {d['crystals']}", f"{len(d['items'])} 个栏位",
+                      f"免费刷新 {d['free_left']}/{d['free_total']}"])
+
+
 def _multi_data(d: dict) -> dict:
     best = d["best"]["result"]
     data = _megumi_data(best)
@@ -385,8 +431,8 @@ def _multi_data(d: dict) -> dict:
     for it in d["items"]:
         notes = ["新图鉴" if it["first"] and it["outcome"] == "new" else multi_note(it)]
         for flag, label in (("hidden", "隐藏款"), ("wished", "心愿"), ("pity", "保底"),
-                            ("fest_forced", "限定保底"), ("ten_guard", "十连保底")):
-            if it[flag]:
+                            ("fest_forced", "限定保底"), ("ten_guard", "十连保底"), ("gift", "收集器赠送")):
+            if it.get(flag):
                 notes.append(label)
         if it["festival"]:
             notes.append(it["festival"])
@@ -399,7 +445,8 @@ def _multi_data(d: dict) -> dict:
     foot = next((x for x in summary[1:] if "距保底" in x or "今日剩余" in x), "")
     where = f" · {d['best']['region']}" if d["best"].get("region") else ""
     data.update(
-        kicker=("十连最佳" if d["ten"] else f"{d['n']} 连最佳") + where,
+        kicker=("十连最佳" if d["ten"] else f"{d['n']} 连最佳") + (f"（+{d['extra']} 赠送）" if d.get("extra") else "")
+        + where,
         items=items, counts=tier_counts(d["counts"]),
         extras=extras, foot=foot, owner=d["owner"],
     )
@@ -437,6 +484,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             data = _megumi_data(d["result"])
             again = d.get("outcome") in ("enhance", "max")
             kicker = (f"你在{d['region']}" if d.get("region") else "你从惠惠大陆") + ("又遇到了" if again else "抓到了")
+            if d.get("source"):
+                kicker = f"你在{d['source']}招募了"
             if d.get("outcome") == "enhance":
                 kicker += f" · 强化 {d['from_level']} → {d['result'].level}"
             elif d.get("outcome") == "max":
@@ -470,6 +519,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             return RANK_TMPL, d
         case "domain":
             return DOMAIN_TMPL, _domain_data(d)
+        case "tavern":
+            return TAVERN_TMPL, _tavern_data(d)
         case "map":
             regions = [dict(r, px=round(r["x"] * 100 / MAP_W, 2), py=round(r["y"] * 100 / MAP_H, 2),
                             mult=f"{r['mult']:g}") for r in d["regions"]]

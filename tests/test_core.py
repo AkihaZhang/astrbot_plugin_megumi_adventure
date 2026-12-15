@@ -763,7 +763,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("今天已经共建过了", self.svc.cobuild("g1", "u1", "甲").data["text"])
         r = self.svc.cobuild("g1", "u2", "乙").data["text"]  # 1400：营地（1000）建成，多出的 400 顺延
         self.assertIn("惠惠营地】建成了", r)
-        self.assertIn("下一座开工：主基地 LV.2 惠惠庄园", r)
+        self.assertIn("下一座开工：惠惠收集器 LV.1", r)
         self.assertEqual(self.db.domain_get("g1")["progress"], 400)
         self.assertEqual(set(self.db.domain_done("g1")), {"base1"})
         self.clock.advance(86400)  # 第二天又能共建
@@ -806,7 +806,7 @@ class ServiceTest(unittest.TestCase):
 
     def test_builder_megumi(self):
         """庄园建成送建筑惠惠：力量固定 10、建造 +50%，后来的群友共建一次也能领，只领一次。"""
-        self.cfg["domain"] = {"cobuild_points": 5000}  # 营地 1000 + 庄园 4000，一次建成两座
+        self.cfg["domain"] = {"cobuild_points": 7000}  # 营地 1000 + 收集器 2000 + 庄园 4000，一次建成三座
         self.cfg.update(**self.ONLY_R)
         self.assertIn("1 位参与过共建的群友各获得一只 SSR 建筑惠惠", self.svc.cobuild("g1", "u1", "甲").data["text"])
         got = self.db.owned_variant("g1", "u1", "建筑惠惠")
@@ -836,13 +836,16 @@ class ServiceTest(unittest.TestCase):
         self.assertNotIn("建筑惠惠", [v.name for v in self.svc.engine().t.variants])
 
     def test_domain_bonuses(self):
-        self.cfg["domain"] = {"cobuild_points": 100000}  # 一次建完全部
+        self.cfg["domain"] = {"cobuild_points": 200000}  # 一次建完全部
         self.assertEqual(self.svc.daily_limit("g1"), 10)
         self.assertNotIn("惠惠建造", self.svc.cobuild("g1", "u1", "甲").data["text"])  # 全部建成后不再提示派建筑工
         self.assertEqual(len(self.db.domain_done("g1")), len(T.builds))
         self.assertEqual(self.svc.daily_limit("g1"), 11)  # 神社 +1
         self.assertEqual(self.svc.bag("g1", "u2", "乙").data["remaining"], 11)
-        self.assertEqual(self.svc.domain_bonus("g1", "builder_slots"), 2)  # 取最大，不是 1+2
+        self.assertEqual(self.svc.domain_bonus("g1", "builder_slots"), 3)  # 主基地取最高一级，不是 1+2+3
+        self.assertEqual(self.svc.exchange_limit("g1"), 10)  # 收集器 LV.3：5 + 5
+        self.assertEqual((self.svc.tavern_slots("g1"), self.svc.tavern_free("g1"), self.svc.tavern_level("g1")),
+                         (5, 6, 4))
         ssr = next(v for v in T.variants if v.tier == "SSR")
         self.db.add_crystals("g1", "u2", 160)
         self.assertIn("消耗 160 个惠惠结晶", self.svc.wish("g1", "u2", ssr.name).data["text"])  # 许愿池 -20%
@@ -917,7 +920,8 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(r.kind, "domain")
         text = render.to_text(r)
         self.assertIn("✅ 主基地 LV.1 惠惠营地", text)
-        self.assertIn("🔨 主基地 LV.2 惠惠庄园", text)
+        self.assertIn("🔨 惠惠收集器 LV.1 — 每人每日兑换 +1 次", text)
+        self.assertIn("接下来：主基地 LV.2 惠惠庄园 → 惠惠酒馆 LV.1", text)
         self.assertIn("你的建筑工 1/1", text)
         tmpl, data = cards.build(r)
         self.assertIs(tmpl, cards.DOMAIN_TMPL)
@@ -929,6 +933,177 @@ class ServiceTest(unittest.TestCase):
         self.assertIn("🏗 惠惠领域昨日：", render.to_text(rep))
         self.assertIn("惠惠领域今日", self.svc.stats("g1").data["text"])
         self.assertIn("惠惠领域", render.HELP)
+
+    # ---------- 收集器、酒馆、派遣带回 ----------
+
+    def _build_until(self, key):
+        """把领域直接建到 key 这一项（含）。"""
+        for b in T.builds:
+            self.db.domain_start("g1", 0)
+            self.db.domain_mark_done("g1", b.key, 0)
+            if b.key == key:
+                break
+
+    def test_leveled_buildings(self):
+        """同一座建筑取已建成的最高一级；领域卡每座建筑一行。"""
+        self.assertTrue(all(b.requires == 0 or any(m.main == b.requires for m in T.builds[:i])
+                            for i, b in enumerate(T.builds)), "需要的主基地要排在前面")
+        self.assertEqual(len({b.key for b in T.builds}), len(T.builds))
+        self._build_until("collector2")
+        self.assertEqual(self.svc.exchange_limit("g1"), 8)  # 5 + 3，不是 5 + 1 + 3
+        self.assertEqual(self.svc.domain_bonus("g1", "builder_slots"), 1)
+        rows = {r["title"]: r for r in self.svc.domain("g1", "u1", "甲").data["buildings"]}
+        self.assertEqual(rows["惠惠收集器 LV.2（2/4 级）"]["effect"], "每人每日兑换 +3 次")
+        self.assertEqual(rows["惠惠酒馆 LV.1（1/4 级）"]["effect"], "酒馆招募栏位 3 个，酒馆免费刷新 2 次/天")
+        self.assertEqual(rows["主基地 LV.2 惠惠庄园（2/4 级）"]["effect"], "每人 1 个建筑工名额，每人一只 SSR 建筑惠惠")
+        self.assertEqual(rows["惠惠训练场"]["state"], "current")
+        self.assertEqual(rows["惠惠神社"]["state"], "todo")
+        # WebUI 里改了数值就按配置
+        self.cfg["domain"] = {"value_collector2": 4, "free_tavern1": 3}
+        self.assertEqual(self.svc.exchange_limit("g1"), 9)
+        self.assertEqual(self.svc.tavern_free("g1"), 3)
+
+    def test_exchange_with_collector(self):
+        self._build_until("collector1")
+        self.db.add_crystals("g1", "u1", 1000)
+        self.assertIn("获得 6 次额外冒险", self.svc.exchange("g1", "u1", 6).data["text"])
+        self.assertIn("每天最多兑换 6 次（含惠惠收集器 +1）", self.svc.exchange("g1", "u1", 1).data["text"])
+        self.assertIn("今日兑换：6/6", render.to_text(self.svc.bag("g1", "u1", "甲")))
+
+    def test_ten_pull_extra(self):
+        """收集器 LV.4：完整的十连多送一抽，不扣次数；不够十连或连抽不送。"""
+        self._build_until("collector4")
+        r = self.svc.multi("g1", "u1", "甲", 10, True)
+        self.assertEqual(len(r.data["items"]), 11)
+        self.assertEqual(r.data["extra"], 1)
+        self.assertTrue(r.data["items"][-1]["gift"])
+        self.assertEqual(r.data["remaining"], 0)
+        p = self.db.get_player("g1", "u1", self.svc.today())
+        self.assertEqual((p["today_count"], p["total_draws"]), (10, 11))
+        text = render.to_text(r)
+        self.assertIn("惠惠大陆十连 +1！", text)
+        self.assertIn("收集器赠送", text)
+        self.assertIn("+1 赠送", cards.build(r)[1]["kicker"])
+        self.clock.advance(86400)
+        self.assertEqual(len(self.svc.multi("g1", "u1", "甲", 5, False).data["items"]), 5)
+
+    def test_tavern(self):
+        self.cfg["domain"] = {"cobuild_points": 100}
+        self.assertIn("还没开工", self.svc.tavern("g1", "u1", "甲").data["text"])
+        self.svc.cobuild("g1", "u1", "甲")
+        self.assertIn("建成【惠惠酒馆 LV.1】后开放", self.svc.tavern("g1", "u1", "甲").data["text"])
+        self.cfg["domain"] = {"cobuild_points": 10500 - 100}
+        self.clock.advance(86400)
+        news = self.svc.cobuild("g1", "u1", "甲").data["text"]
+        self.assertIn("【惠惠酒馆 LV.1】建成了！全群加成：开放惠惠酒馆，酒馆招募栏位 3 个", news)
+        self.assertIn("惠惠酒馆开门了", news)
+        r = self.svc.tavern("g1", "u1", "甲")
+        self.assertEqual(r.kind, "tavern")
+        items = r.data["items"]
+        self.assertEqual(len(items), 3)
+        self.assertEqual(len({x["variant"] for x in items}), 3)  # 同一批不重复
+        self.assertEqual([x["variant"] for x in self.svc.tavern("g1", "u1", "甲").data["items"]],
+                         [x["variant"] for x in items])  # 当天再来还是这一批
+        self.assertEqual(r.data["free_left"], 2)
+        # 结晶不够
+        self.assertIn("需要", self.svc.tavern_recruit("g1", "u1", "甲", 1).data["text"])
+        self.assertIn("用法", self.svc.tavern_recruit("g1", "u1", "甲", 9).data["text"])
+        self.db.add_crystals("g1", "u1", 500)
+        first = items[0]
+        got = self.svc.tavern_recruit("g1", "u1", "甲", 1)
+        self.assertEqual(got.kind, "draw")
+        self.assertEqual(got.data["result"].variant, first["variant"])
+        self.assertIn(f"你在惠惠酒馆招募了 {first['tier']}【{first['variant']}】", render.to_text(got))
+        self.assertIn(f"花费 {first['price']} 结晶", render.to_text(got))
+        self.assertEqual(cards.build(got)[1]["kicker"], "你在惠惠酒馆招募了")
+        self.assertEqual(self.db.get_player("g1", "u1", self.svc.today())["crystals"], 500 - first["price"])
+        self.assertIn("已经被你招募", self.svc.tavern_recruit("g1", "u1", "甲", 1).data["text"])
+        self.assertEqual(self.svc.tavern("g1", "u1", "甲").data["items"][0]["state"], "sold")
+        # 招募不算抽卡：不扣次数、不动保底
+        p = self.db.get_player("g1", "u1", self.svc.today())
+        self.assertEqual((p["today_count"], p["pity"], p["total_draws"]), (0, 0, 0))
+        # 刷新：两次免费，之后 2、4 结晶
+        crystals = p["crystals"]
+        for head in ("还能免费刷新 1 次", "还能免费刷新 0 次", "花 2 个结晶", "花 4 个结晶"):
+            self.assertIn(head, self.svc.tavern_refresh("g1", "u1", "甲").data["headline"])
+        self.assertEqual(self.db.get_player("g1", "u1", self.svc.today())["crystals"], crystals - 6)
+        self.assertEqual(self.svc.tavern("g1", "u1", "甲").data["refresh_cost"], 8)
+        self.assertIn("再刷新 8 结晶", render.to_text(self.svc.tavern("g1", "u1", "甲")))
+        # 第二天：换一批，免费次数恢复，价格恢复
+        old = [x["variant"] for x in self.svc.tavern("g1", "u1", "甲").data["items"]]
+        self.clock.advance(86400)
+        d = self.svc.tavern("g1", "u1", "甲").data
+        self.assertEqual((d["free_left"], d["refresh_cost"]), (2, 0))
+        self.assertTrue(all(x["state"] != "sold" for x in d["items"]))
+        self.svc.tavern_refresh("g1", "u1", "甲")
+        self.svc.tavern_refresh("g1", "u1", "甲")
+        self.assertIn("花 2 个结晶", self.svc.tavern_refresh("g1", "u1", "甲").data["headline"])
+        self.assertIsInstance(old, list)
+        # 酒馆升级多了栏位，当天就补上
+        self._build_until("tavern3")
+        self.assertEqual(len(self.svc.tavern("g1", "u1", "甲").data["items"]), 4)
+        self.assertIn("惠惠酒馆", render.HELP)
+        self.assertIn("惠惠酒馆", self.svc.bag("g1", "u1", "甲").data["tavern"])
+
+    def test_tavern_odds_and_exclusives(self):
+        """酒馆的稀有度按酒馆权重；专属惠惠只在酒馆，不能许愿，可以分解。"""
+        self._build_until("tavern1")
+        self.svc.rng = random.Random(3)
+        seen = [self.svc._tavern_pick(set()) for _ in range(6000)]
+        tiers = [T.find(n).tier for n in seen]
+        self.assertAlmostEqual(tiers.count("SSR") / len(tiers), 0.07, delta=0.015)
+        self.assertAlmostEqual(tiers.count("SR") / len(tiers), 0.28, delta=0.025)
+        boss = seen.count("酒馆老板娘惠惠") / tiers.count("SSR")
+        self.assertAlmostEqual(boss, 0.2, delta=0.07)
+        self.assertNotIn("酒馆老板娘惠惠", [v.name for v in T.variants])
+        self.cfg["tavern"] = {"rate_r": 0, "rate_sr": 0, "rate_ssr": 1, "exclusive_pct": 100}
+        self.assertEqual(self.svc._tavern_pick(set()), "酒馆老板娘惠惠")
+        self.db.add_crystals("g1", "u1", 1000)
+        self.assertIn("只在惠惠酒馆出没", self.svc.wish("g1", "u1", "酒馆老板娘惠惠").data["text"])
+        self.svc.tavern("g1", "u1", "甲")
+        self.db.update_player("g1", "u1", tavern_slots=json.dumps([{"v": "酒馆老板娘惠惠", "sold": False}] * 3,
+                                                                  ensure_ascii=False))
+        got = self.svc.tavern_recruit("g1", "u1", "甲", 1)
+        self.assertEqual(got.data["result"].tier, "SSR")
+        self.assertIn("first_ssr", self.db.achievements("g1", "u1"))
+        # 已经满级的不让招募
+        row = self.db.owned_variant("g1", "u1", "酒馆老板娘惠惠")[0]
+        r = row["result"]
+        r.level = "SSS"
+        self.db.update_megumi(row["id"], result=r)
+        self.assertIn("已经强化到满级", self.svc.tavern_recruit("g1", "u1", "甲", 2).data["text"])
+        self.assertEqual(self.svc.tavern("g1", "u1", "甲").data["items"][1]["state"], "max")
+        dex = self.svc.dex("g1", "u1", "甲").data
+        self.assertIn("惠惠领域", [f["name"] for f in dex["festivals"]])
+        self.assertIn("酒馆老板娘惠惠", render.to_text(Reply("dex", dex)))
+        self.assertIn("分解", self.svc.decompose("g1", "u1", row["id"], False).data["text"])
+
+    def test_dispatch_brings_back_megumi(self):
+        """冒险成功时有机会带回一只惠惠：优先是这个区域的故乡惠惠，不算抽卡。"""
+        self.cfg.update(daily_limit=0, dispatch_hours=1, dispatch_find_rate=100, **self.ONLY_R)
+        self.draw()
+        i = self.db.list_user("g1", "u1", limit=1)[0]["id"]
+        self._force_dispatch_success()
+        self.svc.dispatch("g1", "u1", i, "核心区")
+        self.clock.advance(3601)
+        before = self.db.get_player("g1", "u1", self.svc.today())["total_draws"]
+        r = self.svc.harvest("g1", "u1")
+        finds = r.data["finds"]
+        self.assertEqual(len(finds), 1)
+        f = finds[0]
+        self.assertEqual(f["kind"], "find")
+        self.assertIn(f["variant"], [v.name for v in T.variants if v.region == "惠惠大陆核心区" and v.tier == "R"])
+        self.assertIn("🎒", render.to_text(r))
+        self.assertEqual(self.db.get_player("g1", "u1", self.svc.today())["total_draws"], before)
+        # 这个区域没有同稀有度的故乡惠惠时，从全部常驻里挑
+        self.cfg["dispatch_find_rate"] = 0
+        self.svc.dispatch("g1", "u1", i, "核心区")
+        self.clock.advance(3601)
+        self.assertEqual(self.svc.harvest("g1", "u1").data["finds"], [])
+        reg = T.region("cape")
+        self.svc.rng = random.Random(1)
+        self.assertIn(self.svc._find_variant(reg).name, [v.name for v in T.variants if v.tier == "R"])
+        self.assertEqual(f["by_id"], i)
 
     def test_unlucky_needs_70_in_a_row(self):
         """默认保底下也能拿到：第 69 抽没有，第 70 抽解锁。"""
@@ -1028,13 +1203,18 @@ class ServiceTest(unittest.TestCase):
             self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
             sss = self.draw()
             replies += [sss, self.svc.detail("g1", sss.data["id"])]
-            # 惠惠领域：建成两座、送了建筑惠惠、有建筑工
-            self.cfg["domain"] = {"cobuild_points": 5000}
+            # 惠惠领域：建到酒馆、送了建筑惠惠、有建筑工
+            self.cfg["domain"] = {"cobuild_points": 10500}
             self.svc.cobuild("g1", "u1", "x")
             self.svc.assign_builder("g1", "u1", i)
             self.clock.advance(3600)
             replies += [self.svc.domain("g1", "u1", "x"),
                         self.svc.detail("g1", self.db.owned_variant("g1", "u1", "建筑惠惠")[0]["id"])]
+            self.db.add_crystals("g1", "u1", 1000)
+            replies.append(self.svc.tavern("g1", "u1", "x"))
+            replies.append(self.svc.tavern_recruit("g1", "u1", "x", 1))
+            replies.append(self.svc.tavern("g1", "u1", "x"))  # 有一格已招募
+            replies.append(self.svc.tavern_refresh("g1", "u1", "x"))
             kinds = set()
             for r in replies:
                 if not cards.build(r):
@@ -1046,7 +1226,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(im.width, pilcards.W)
                 self.assertTrue(300 < im.height < 8000, (r.kind, im.height))
                 kinds.add(r.kind)
-            self.assertLessEqual({"draw", "multi", "collection", "dex", "ranking", "detail", "domain"}, kinds)
+            self.assertLessEqual({"draw", "multi", "collection", "dex", "ranking", "detail", "domain", "tavern"}, kinds)
             # 不出图的回复返回 None
             self.assertIsNone(pilcards.render(Reply("help")))
             # 测速能跑完

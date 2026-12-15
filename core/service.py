@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import random
 import time
 from collections import deque
@@ -27,14 +28,23 @@ DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
 DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
 WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 200)}
 UNLUCKY_STREAK = 70  # 要小于保底抽数（默认 80），否则不可能达成
-# 惠惠领域建筑的加成说明（domain.json 的 effect）
+# 惠惠领域建筑的加成说明（domain.json 的 effects）
 EFFECT_TEXT = {
     "builder_slots": "每人 {} 个建筑工名额",
     "dispatch_crystal_pct": "派遣冒险结晶 +{}%",
     "dispatch_rate_pct": "派遣冒险成功率 +{}%",
     "wish_discount_pct": "许愿结晶 -{}%",
     "daily_draws": "每人每日抽卡 +{} 次",
+    "exchange_daily": "每人每日兑换 +{} 次",
+    "ten_extra": "惠惠十连多送 {} 抽",
+    "tavern_slots": "酒馆招募栏位 {} 个",
+    "tavern_free": "酒馆免费刷新 {} 次/天",
 }
+# 加成数值在 WebUI 里的配置名前缀：<前缀>_<建筑 key>；没写的用 value
+EFFECT_CFG = {"tavern_slots": "slots", "tavern_free": "free"}
+# 惠惠酒馆：每个栏位的稀有度权重、招募价格（结晶），都可以在 WebUI「惠惠酒馆」分组里改
+TAVERN_RATES = (("R", 65.0), ("SR", 28.0), ("SSR", 7.0))
+TAVERN_PRICES = {"R": 10, "SR": 40, "SSR": 150}
 # 性格克制环：每个性格克制下一个，最后一个克制第一个
 COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
                 "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
@@ -252,13 +262,15 @@ class MegumiService:
                 "unlocked": unlocked, "first": first, "gain": gain,
                 "new_lore": self.t.new_lore(drawn.variant, old_best, final.rank)}
 
-    def _draw_one(self, gid: str, uid: str, name: str, eng: GachaEngine, min_tier: str | None = None) -> dict:
-        """抽一次并结算（扣次数、保底、限定保底、强化、图鉴、档案、结晶、成就）。调用前要确认还有次数。"""
+    def _draw_one(self, gid: str, uid: str, name: str, eng: GachaEngine, min_tier: str | None = None,
+                  free: bool = False) -> dict:
+        """抽一次并结算（扣次数、保底、限定保底、强化、图鉴、档案、结晶、成就）。调用前要确认还有次数。
+        free=True 是惠惠收集器在十连里多送的一抽：不扣次数，其他照常。"""
         today = self.today()
         today_d = self.now().date()
         p = self.db.get_player(gid, uid, today)
         daily = self.daily_limit(gid)
-        use_bonus = daily > 0 and p["today_count"] >= daily
+        use_bonus = not free and daily > 0 and p["today_count"] >= daily
         wish = self.t.find(p["wish"]) if p["wish"] else None
         # 限定保底：活动期内连续 N 抽没出限定，下一抽必出
         fest = self.t.active_festival(today_d) if bool(self._cfg("enable_festival", True)) else None
@@ -268,7 +280,7 @@ class MegumiService:
         force_fest = bool(fest) and fest_limit > 0 and fest_pity + 1 >= fest_limit and wish is None
         drawn = eng.draw(p["pity"], today_d, wish=wish, force_festival=force_fest, min_tier=min_tier)
         got = self._acquire(gid, uid, drawn, today, eng)
-        new_count = p["today_count"] + (0 if use_bonus else 1)
+        new_count = p["today_count"] + (0 if use_bonus or free else 1)
         bonus_left = p["bonus_draws"] - (1 if use_bonus else 0)
         new_pity = eng.next_pity(p["pity"], drawn)
         if fest:
@@ -341,6 +353,13 @@ class MegumiService:
             one = self._draw_one(gid, uid, name, eng, min_tier="SR" if need_sr else None)
             one["ten_guard"] = need_sr
             items.append(one)
+        # 惠惠收集器 LV.4：完整的十连多送几抽，不扣次数
+        extra = int(self.domain_bonus(gid, "ten_extra")) if strict and n == 10 else 0
+        for _ in range(max(0, extra)):
+            one = self._draw_one(gid, uid, name, eng, free=True)
+            one.update(ten_guard=False, gift=True)
+            items.append(one)
+        for one in items:
             achs += one["achievements"]
             if one["new_lore"]:
                 same = next((x for x in lore if x["variant"] == one["result"].variant), None)
@@ -355,13 +374,14 @@ class MegumiService:
         best = max(items, key=lambda x: (x["result"].tier_rank, x["outcome"] == "new", x["result"].rank,
                                          x["result"].festival is not None))
         return Reply("multi", {
-            "owner": name, "title": last["title"], "n": n, "ten": strict,
+            "owner": name, "title": last["title"], "n": n, "ten": strict, "extra": extra,
             "items": [{
                 "id": x["id"], "variant": x["result"].variant, "tier": x["result"].tier, "level": x["result"].level,
                 "outcome": x["outcome"], "from_level": x["from_level"],
                 "first": x["first"], "gain": x["gain"], "festival": x["result"].festival or "",
                 "hidden": x["result"].hidden, "wished": x["result"].wished,
                 "pity": x["result"].pity_triggered, "fest_forced": x["fest_forced"], "ten_guard": x["ten_guard"],
+                "gift": x.get("gift", False),
             } for x in items],
             "best": {"id": best["id"], "result": best["result"], "region": self._region_name(best["result"])},
             "counts": counts, "gain": sum(x["gain"] for x in items),
@@ -386,8 +406,8 @@ class MegumiService:
         regular = {v.name for v in self.t.variants}
         fest = {v.name for v in self.t.all_festival_variants()}
         hidden = {v.name for v in self.t.hidden}
-        ssr = {v.name for v in self.t.variants + self.t.all_festival_variants() + self.t.hidden
-               if TIER_RANK[v.tier] >= TIER_RANK["SSR"]}
+        ssr = {v.name for v in self.t.variants + self.t.all_festival_variants() + self.t.hidden + self.t.tavern
+               if TIER_RANK[v.tier] >= TIER_RANK["SSR"]}  # 建筑惠惠人人都送，不算
         holds = None
 
         def held() -> list[DrawResult]:
@@ -579,6 +599,9 @@ class MegumiService:
                                                  for v in f.variants]} for f in self.t.festivals]
         hidden = [{"name": v.name if v.name in owned else "？？？", "owned": v.name in owned}
                   for v in self.t.hidden]
+        if self.t.tavern or self.t.rewards:  # 酒馆专属和领域赠送的放在节日限定后面
+            festivals.append({"name": "惠惠领域", "items": [{"name": v.name, "owned": v.name in owned, "tier": v.tier}
+                                                         for v in self.t.tavern + self.t.rewards]})
         groups = []
         for region in self.t.regions:
             items = [x for x, v in zip(regular, self.t.variants) if v.region == region.name]
@@ -629,7 +652,7 @@ class MegumiService:
         today = self.today()
         p = self.db.get_player(gid, uid, today)
         daily = self.daily_limit(gid)
-        ex_max = self.cfg_int("exchange_daily_max", 5)
+        ex_max = self.exchange_limit(gid)
         pity = self.cfg_int("pity_threshold", 80)
         dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
         return Reply("bag", {
@@ -645,6 +668,8 @@ class MegumiService:
             "cobuild": (("今天已完成" if p["cobuild_date"] == today else "今天还没做（发送「惠惠共建」）")
                         if self.domain_on() and self.db.domain_get(gid) is not None else ""),
             "building": len(self.db.list_user(gid, uid, limit=0, status="build")),
+            "tavern": (f"今天还能免费刷新 {max(0, self.tavern_free(gid) - p['tavern_free'])} 次（发送「惠惠酒馆」）"
+                       if self.tavern_slots(gid) > 0 else ""),
         })
 
     # ---------- 结晶玩法 ----------
@@ -675,10 +700,12 @@ class MegumiService:
         today = self.today()
         p = self.db.get_player(gid, uid, today)
         cost = self.cfg_int("exchange_cost", 5)
-        ex_max = self.cfg_int("exchange_daily_max", 5)
+        ex_max = self.exchange_limit(gid)
         if ex_max > 0 and p["exchange_count"] + n > ex_max:
             left = max(0, ex_max - p["exchange_count"])
-            return msg(f"每天最多兑换 {ex_max} 次，今天还能兑换 {left} 次。")
+            extra = int(self.domain_bonus(gid, "exchange_daily"))
+            note = f"（含惠惠收集器 +{extra}）" if extra else ""
+            return msg(f"每天最多兑换 {ex_max} 次{note}，今天还能兑换 {left} 次。")
         if p["crystals"] < cost * n:
             return msg(f"兑换 {n} 次需要 {cost * n} 个结晶，你只有 {p['crystals']} 个。")
         self.db.update_player(
@@ -719,6 +746,8 @@ class MegumiService:
             return msg("隐藏款不能许愿，只能靠缘分（或者去惠惠极点碰碰运气）。")
         if v.reward:
             return msg(f"{v.name}不在卡池里，惠惠领域的庄园建成后，参与共建就能领到。")
+        if v.tavern:
+            return msg(f"{v.name}只在惠惠酒馆出没，不能许愿。发送「惠惠酒馆」看看今天她在不在吧。")
         off_season = v.festival is not None and v not in self.t.active_festival_variants(self.now().date())
         key, default = WISH_COST.get(v.tier, WISH_COST["SSR"])
         cost = self.cfg_int(key, default)
@@ -840,6 +869,7 @@ class MegumiService:
         crystals = draws = successes = 0
         events, finds = [], []
         pole_rate = self.cfg_float("pole_hidden_rate", 1) / 100
+        find_rate = self.cfg_float("dispatch_find_rate", 10) / 100
         rate_bonus = self.domain_bonus(gid, "dispatch_rate_pct") / 100
         crystal_bonus = 1 + self.domain_bonus(gid, "dispatch_crystal_pct") / 100
         for row in ready:
@@ -860,12 +890,19 @@ class MegumiService:
                            "line": self._event_line(r, success, region), "gain": gain, "extra": extra,
                            "harvest": harvest})
             self.db.update_megumi(row["id"], status="idle", dispatch_end=0, dispatch_region="", dispatch_event=0)
-            # 极点：成功时有很小概率带回隐藏款
+            # 冒险成功时有机会带回一只惠惠；极点还有很小概率带回隐藏款
+            found, kind = None, ""
             if success and region and region.key == "pole" and self.t.hidden and self.rng.random() < pole_rate:
+                found, kind = self.rng.choice(self.t.hidden), "hidden"
+            elif success and self.rng.random() < find_rate:
+                found, kind = self._find_variant(region), "find"
+            if found is not None:
                 eng = self.engine()
-                got = self._acquire(gid, uid, eng.build(self.rng.choice(self.t.hidden)), today, eng, log=False)
-                finds.append({"id": got["id"], "variant": got["result"].variant, "outcome": got["outcome"],
-                              "level": got["result"].level, "gain": got["gain"]})
+                got = self._acquire(gid, uid, eng.build(found), today, eng, log=False)
+                finds.append({"id": got["id"], "variant": got["result"].variant, "tier": got["result"].tier,
+                              "outcome": got["outcome"], "level": got["result"].level, "gain": got["gain"],
+                              "first": got["first"], "kind": kind, "by": r.variant, "by_id": row["id"],
+                              "region": region.name if region else ""})
         self.db.update_player(
             gid, uid, crystals=p["crystals"] + crystals, bonus_draws=p["bonus_draws"] + draws,
             dispatch_done=p["dispatch_done"] + len(ready),
@@ -879,6 +916,18 @@ class MegumiService:
                                  "still_out": len(busy) - len(ready), "achievements": achs,
                                  "unlocked": unlocked, "finds": finds,
                                  "domain_note": f"惠惠工坊加成：成功的冒险结晶 +{workshop:g}%" if workshop else ""})
+
+    def _find_variant(self, region: Region | None) -> Variant | None:
+        """派遣带回的惠惠：稀有度按抽卡的权重，这个稀有度里有以这里为故乡的惠惠就从她们里面挑。"""
+        weights = {"R": self.cfg_float("rate_r", 83.5), "SR": self.cfg_float("rate_sr", 15),
+                   "SSR": self.cfg_float("rate_ssr", 1.5)}
+        tiers = [t for t, w in weights.items() if w > 0 and any(v.tier == t for v in self.t.variants)]
+        if not tiers:
+            return None
+        tier = self.rng.choices(tiers, weights=[weights[t] for t in tiers])[0]
+        pool = [v for v in self.t.variants if v.tier == tier]
+        home = [v for v in pool if region is not None and v.region == region.name]
+        return self.rng.choice(home or pool)
 
     def world_map(self, gid: str, uid: str, name: str) -> Reply:
         p = self.db.get_player(gid, uid, self.today())
@@ -1021,7 +1070,14 @@ class MegumiService:
 
     def dcfg(self, key: str, default):
         """读 WebUI「惠惠共建」分组里的配置，类型跟默认值一致。"""
-        d = self._cfg("domain", None)
+        return self._group_cfg("domain", key, default)
+
+    def tcfg(self, key: str, default):
+        """读 WebUI「惠惠酒馆」分组里的配置，类型跟默认值一致。"""
+        return self._group_cfg("tavern", key, default)
+
+    def _group_cfg(self, group: str, key: str, default):
+        d = self._cfg(group, None)
         v = d.get(key) if isinstance(d, dict) else None
         if v is None or v == "":
             return default
@@ -1034,12 +1090,13 @@ class MegumiService:
         return bool(self.dcfg("enable", True))
 
     def builds(self) -> list[Build]:
-        """建造顺序。需要的建造值和加成数值以 WebUI 配置为准，没配就用 domain.json。"""
+        """建造队列。需要的建造值和加成数值以 WebUI 配置为准，没配就用 domain.json。"""
         out = []
         for b in self.t.builds:
             cost = max(1, self.dcfg(f"cost_{b.key}", int(b.cost)))
-            value = b.value if isinstance(b.value, str) else self.dcfg(f"value_{b.key}", float(b.value))
-            out.append(replace(b, cost=cost, value=value))
+            effects = {e: v if isinstance(v, str) else self.dcfg(f"{EFFECT_CFG.get(e, 'value')}_{b.key}", float(v))
+                       for e, v in b.effects.items()}
+            out.append(replace(b, cost=cost, effects=effects))
         return out
 
     @staticmethod
@@ -1047,21 +1104,34 @@ class MegumiService:
         return next((b for b in builds if b.key not in done), None)
 
     def effect_text(self, b: Build) -> str:
-        if b.effect == "gift":
-            v = self.t.find(str(b.value))
-            return f"每人一只 {v.tier} {v.name}" if v else f"每人一只{b.value}"
-        tmpl = EFFECT_TEXT.get(b.effect)
-        return tmpl.format(f"{float(b.value):g}") if tmpl else b.effect
+        parts = []
+        for e, val in b.effects.items():
+            if e == "gift":
+                v = self.t.find(str(val))
+                parts.append(f"每人一只 {v.tier} {v.name}" if v else f"每人一只{val}")
+            elif e in EFFECT_TEXT:
+                parts.append(EFFECT_TEXT[e].format(f"{float(val):g}"))
+            else:
+                parts.append(e)
+        text = "，".join(parts)
+        return f"{b.desc}，{text}" if b.desc and text else (b.desc or text)
 
     def domain_bonus(self, gid: str, effect: str) -> float:
-        """已建成建筑的加成：建筑工名额取最大值，其他累加。共建关闭时都不生效。"""
+        """已建成建筑的加成：同一座建筑取已建成的最高一级，不同建筑累加。共建关闭时都不生效。"""
         if not self.domain_on() or not self.t.builds:
             return 0
         done = self.db.domain_done(gid)
-        vals = [float(b.value) for b in self.builds() if b.key in done and b.effect == effect]
-        if not vals:
-            return 0
-        return max(vals) if effect == "builder_slots" else sum(vals)
+        best: dict[str, float] = {}
+        for b in self.builds():
+            val = b.effects.get(effect)
+            if b.key in done and val is not None and not isinstance(val, str):
+                best[b.fam] = max(best.get(b.fam, 0.0), float(val))
+        return sum(best.values())
+
+    def exchange_limit(self, gid: str) -> int:
+        """每日兑换上限（含惠惠收集器的加成）；0 表示不限。"""
+        ex_max = self.cfg_int("exchange_daily_max", 5)
+        return ex_max + int(self.domain_bonus(gid, "exchange_daily")) if ex_max > 0 else ex_max
 
     def daily_limit(self, gid: str) -> int:
         """每日次数（含惠惠神社的加成）；0 表示不限。"""
@@ -1097,7 +1167,7 @@ class MegumiService:
             self.db.domain_mark_done(gid, cur.key, now_ts)
             done[cur.key] = now_ts
             item = {"key": cur.key, "title": cur.title, "effect": self.effect_text(cur), "gifts": 0, "gift": ""}
-            if cur.effect == "gift" and (v := self.t.find(str(cur.value))):
+            if "gift" in cur.effects and (v := self.t.find(str(cur.effects["gift"]))):
                 item["gift"] = f"{v.tier} {v.name}"
                 item["gifts"] = sum(1 for c in self.db.domain_contrib(gid)
                                     if self._give_reward(gid, c["user_id"], v))
@@ -1135,8 +1205,12 @@ class MegumiService:
         if not finished:
             return []
         lines = []
+        by_key = {b.key: b for b in self.builds()}
         for f in finished:
             lines.append(f"🎉 惠惠领域【{f['title']}】建成了！全群加成：{f['effect']}")
+            b = by_key.get(f["key"])
+            if b is not None and b.level == 1 and "tavern_slots" in b.effects:
+                lines.append("🍺 惠惠酒馆开门了！每人每天有一批惠惠来投奔，发送「惠惠酒馆」看看今天谁来了。")
             if f["gifts"]:
                 lines.append(f"🎁 {f['gifts']} 位参与过共建的群友各获得一只 {f['gift']}，发送「我的惠惠」查看。"
                              f"之后第一次共建的群友也能领到。")
@@ -1197,7 +1271,7 @@ class MegumiService:
             lines.append(f"正在建造{line}")
         # 庄园建成之后才来的群友：共建一次也能领到建筑惠惠
         for b in self.builds():
-            if b.effect == "gift" and b.key in self.db.domain_done(gid) and (v := self.t.find(str(b.value))):
+            if "gift" in b.effects and b.key in self.db.domain_done(gid) and (v := self.t.find(str(b.effects["gift"]))):
                 got = self._give_reward(gid, uid, v)
                 if got:
                     lines.append(f"🎁 你领到了一只 {v.tier} {v.name} #{got['id']}，"
@@ -1208,7 +1282,7 @@ class MegumiService:
         return msg("\n".join(lines))
 
     def _builder_slots_hint(self) -> str:
-        first = next((b for b in self.builds() if b.effect == "builder_slots"), None)
+        first = next((b for b in self.builds() if "builder_slots" in b.effects), None)
         return f"{first.title if first else '主基地'}建成后才能派惠惠当建筑工。"
 
     def builder_usage(self, gid: str, uid: str) -> Reply:
@@ -1304,6 +1378,7 @@ class MegumiService:
         rate = round(sum(self.builder_rate(m["result"]) for m in workers), 1)
         mains = [b for b in builds if b.main and b.key in done]
         base = max(mains, key=lambda b: b.main, default=None)
+        upcoming = [b.title for b in builds if b.key not in done and (cur is None or b.key != cur.key)][:3]
         current = None
         if cur is not None:
             left = max(0.0, cur.cost - d["progress"])
@@ -1323,9 +1398,7 @@ class MegumiService:
             "owner": name, "base": base.title if base else "", "base_name": base.name if base else "",
             "done": sum(1 for b in builds if b.key in done), "total": len(builds),
             "rate": rate, "workers": len(workers), "current": current,
-            "buildings": [{"title": b.title, "effect": self.effect_text(b), "cost": b.cost,
-                           "state": "done" if b.key in done else ("current" if cur and b.key == cur.key else "todo")}
-                          for b in builds],
+            "buildings": self._family_rows(builds, done, cur), "upcoming": upcoming,
             "bonuses": bonuses,
             "slots": int(self.domain_bonus(gid, "builder_slots")),
             "mine": [{"id": m["id"], "variant": m["result"].variant, "tier": m["result"].tier,
@@ -1335,6 +1408,39 @@ class MegumiService:
             "rows": [{"name": c["name"] or c["user_id"], "points": int(c["points"])} for c in contrib[:5]],
             "news": self.domain_news(gid, finished),
         })
+
+    def _family_rows(self, builds: list[Build], done: dict, cur: Build | None) -> list[dict]:
+        """领域卡上每座建筑一行：正在建的那一级标「建造中」，其他显示已建成的最高一级和合起来的加成。"""
+        fams: dict[str, list[Build]] = {}
+        for b in builds:
+            fams.setdefault(b.fam, []).append(b)
+        rows = []
+        for levels in fams.values():
+            built = [b for b in levels if b.key in done]
+            top = max(built, key=lambda b: b.main or b.level, default=None)
+            if cur is not None and cur in levels:
+                rows.append({"title": cur.title, "effect": self.effect_text(cur), "state": "current"})
+            elif top is not None:
+                n, now = max(b.main or b.level for b in levels), top.main or top.level
+                note = "" if len(levels) == 1 else ("（满级）" if now >= n else f"（{now}/{n} 级）")
+                rows.append({"title": top.title + note, "effect": self._family_effect(built), "state": "done"})
+            else:
+                rows.append({"title": levels[0].title, "effect": self.effect_text(levels[0]), "state": "todo"})
+        return rows
+
+    def _family_effect(self, built: list[Build]) -> str:
+        """一座建筑已建成各级的加成合在一起：数值取最高一级，赠送的惠惠都列出来。"""
+        nums: dict[str, float] = {}
+        gifts = []
+        for b in built:
+            for e, v in b.effects.items():
+                if isinstance(v, str):
+                    gifts.append(v)
+                else:
+                    nums[e] = max(nums.get(e, 0.0), float(v))
+        parts = [EFFECT_TEXT[e].format(f"{v:g}") if e in EFFECT_TEXT else e for e, v in nums.items()]
+        parts += [self.effect_text(Build(key="", name="", cost=0, effects={"gift": g})) for g in gifts]
+        return "，".join(parts)
 
     def domain_line(self, gid: str, day: str) -> str:
         """日报里的领域一行。"""
@@ -1363,6 +1469,181 @@ class MegumiService:
         builds = self.builds()
         done = self.db.domain_done(gid)
         return f"惠惠共建：开启 · 已建成 {sum(1 for b in builds if b.key in done)}/{len(builds)}"
+
+    # ---------- 惠惠酒馆 ----------
+
+    def tavern_slots(self, gid: str) -> int:
+        return int(self.domain_bonus(gid, "tavern_slots"))
+
+    def tavern_free(self, gid: str) -> int:
+        return int(self.domain_bonus(gid, "tavern_free"))
+
+    def tavern_level(self, gid: str) -> int:
+        builds = self.builds()
+        fams = {b.fam for b in builds if "tavern_slots" in b.effects or "tavern_free" in b.effects}
+        done = self.db.domain_done(gid)
+        return max((b.level for b in builds if b.fam in fams and b.key in done), default=0)
+
+    def tavern_price(self, tier: str) -> int:
+        return max(0, self.tcfg(f"price_{tier.lower()}", TAVERN_PRICES.get(tier, TAVERN_PRICES["SSR"])))
+
+    def tavern_rates(self) -> dict[str, float]:
+        return {t: max(0.0, self.tcfg(f"rate_{t.lower()}", d)) for t, d in TAVERN_RATES}
+
+    def refresh_cost(self, p: dict) -> int:
+        """花结晶刷新的价格：第一次 refresh_cost，之后每次翻倍，第二天恢复。"""
+        return max(0, self.tcfg("refresh_cost", 2)) * 2 ** min(int(p["tavern_paid"]), 20)
+
+    def _tavern_pick(self, taken: set[str]) -> str:
+        """随机一位来酒馆的惠惠：先按酒馆的权重定稀有度，再在这个稀有度里挑；酒馆专属占一定比例。"""
+        rates = self.tavern_rates()
+        pools = {t: ([v for v in self.t.variants if v.tier == t], [v for v in self.t.tavern if v.tier == t])
+                 for t in rates}
+        tiers = [t for t in rates if pools[t][0] or pools[t][1]]
+        weights = [rates[t] for t in tiers]
+        if not any(weights):
+            weights = None
+        excl = min(1.0, max(0.0, self.tcfg("exclusive_pct", 20.0) / 100))
+        pick = None
+        for _ in range(12):  # 同一批里尽量不重复
+            regular, special = pools[self.rng.choices(tiers, weights=weights)[0]]
+            pick = self.rng.choice(special if special and (not regular or self.rng.random() < excl) else regular)
+            if pick.name not in taken:
+                break
+        return pick.name
+
+    def _new_lineup(self, slots: int, keep: list[dict] | None = None) -> list[dict]:
+        lineup = list(keep or [])[:slots]
+        taken = {o["v"] for o in lineup}
+        while len(lineup) < slots:
+            name = self._tavern_pick(taken)
+            taken.add(name)
+            lineup.append({"v": name, "sold": False})
+        return lineup
+
+    def _save_lineup(self, gid: str, uid: str, lineup: list[dict], free: int, paid: int) -> None:
+        self.db.update_player(gid, uid, tavern_date=self.today(), tavern_free=free, tavern_paid=paid,
+                              tavern_slots=json.dumps(lineup, ensure_ascii=False))
+
+    def _lineup(self, gid: str, uid: str, p: dict) -> list[dict]:
+        """今天的招募栏位：每天第一次来时换一批；酒馆升级多了栏位就补上。"""
+        try:
+            saved = json.loads(p["tavern_slots"]) if p["tavern_slots"] else []
+        except ValueError:
+            saved = []
+        saved = [o for o in saved if isinstance(o, dict) and self.t.find(str(o.get("v", "")))]
+        slots = self.tavern_slots(gid)
+        lineup = self._new_lineup(slots, saved)
+        if lineup != saved or not p["tavern_slots"]:
+            self._save_lineup(gid, uid, lineup, p["tavern_free"], p["tavern_paid"])
+        return lineup
+
+    def _tavern_closed(self, gid: str) -> Reply | None:
+        if not self.domain_on():
+            return msg("惠惠共建没有开启，惠惠酒馆也关门了。")
+        if self.tavern_slots(gid) > 0:
+            return None
+        first = next((b for b in self.builds() if "tavern_slots" in b.effects), None)
+        if first is None:
+            return msg("惠惠领域里没有酒馆（resources/domain.json）。")
+        if self.db.domain_get(gid) is None:
+            return msg(f"惠惠酒馆还没建：本群的惠惠领域还没开工，先发送「惠惠共建」吧。建成【{first.title}】后开放。")
+        line = self._progress_line(gid)
+        return msg(f"惠惠酒馆还没建好：惠惠领域建成【{first.title}】后开放。" + (f"\n正在建造{line}" if line else ""))
+
+    def _tavern_view(self, gid: str, uid: str, name: str, lineup: list[dict], headline: str = "") -> dict:
+        p = self.db.get_player(gid, uid, self.today())
+        dex = self.db.dex(gid, uid)
+        items = []
+        for i, o in enumerate(lineup, 1):
+            v = self.t.find(o["v"])
+            owned = self.db.owned_variant(gid, uid, v.name)
+            target = next((x for x in owned if not x["result"].maxed), None)
+            if o.get("sold"):
+                state, note = "sold", "已招募"
+            elif not owned:
+                state, note = "new", "新图鉴" if v.name not in dex else "新获得"
+            elif target is not None:
+                lv = target["result"].level
+                state, note = "enhance", f"强化 {lv}→{LEVELS_BY_RANK.get(LEVEL_RANK[lv] + 1, lv)}"
+            else:
+                state, note = "max", "已满级"
+            items.append({"no": i, "variant": v.name, "tier": v.tier, "price": self.tavern_price(v.tier),
+                          "state": state, "note": note, "exclusive": v.tavern})
+        free_total = self.tavern_free(gid)
+        free_left = max(0, free_total - p["tavern_free"])
+        rates = self.tavern_rates()
+        total = sum(rates.values()) or 1
+        return {"owner": name, "crystals": p["crystals"], "items": items, "headline": headline,
+                "level": self.tavern_level(gid), "free_left": free_left, "free_total": free_total,
+                "refresh_cost": 0 if free_left else self.refresh_cost(p),
+                "rates": " / ".join(f"{t} {v * 100 / total:g}%" for t, v in rates.items()),
+                "exclusive": "、".join(f"{v.tier} {v.name}" for v in self.t.tavern)}
+
+    def tavern(self, gid: str, uid: str, name: str) -> Reply:
+        """惠惠酒馆：今天来投奔的惠惠，花结晶招募。"""
+        closed = self._tavern_closed(gid)
+        if closed:
+            return closed
+        p = self.db.get_player(gid, uid, self.today())
+        return Reply("tavern", self._tavern_view(gid, uid, name, self._lineup(gid, uid, p)))
+
+    def tavern_refresh(self, gid: str, uid: str, name: str) -> Reply:
+        """换一批：先用每天的免费次数，用完后花结晶，价格每次翻倍。"""
+        closed = self._tavern_closed(gid)
+        if closed:
+            return closed
+        p = self.db.get_player(gid, uid, self.today())
+        free_total = self.tavern_free(gid)
+        lineup = self._new_lineup(self.tavern_slots(gid))
+        if p["tavern_free"] < free_total:
+            self._save_lineup(gid, uid, lineup, p["tavern_free"] + 1, p["tavern_paid"])
+            head = f"免费刷新了一批（今天还能免费刷新 {free_total - p['tavern_free'] - 1} 次）"
+        else:
+            cost = self.refresh_cost(p)
+            if p["crystals"] < cost:
+                return msg(f"今天的免费刷新用完了，再刷新需要 {cost} 个惠惠结晶，你只有 {p['crystals']} 个。明天 0 点会自动换一批。")
+            self.db.update_player(gid, uid, crystals=p["crystals"] - cost)
+            self._save_lineup(gid, uid, lineup, p["tavern_free"], p["tavern_paid"] + 1)
+            head = f"花 {cost} 个结晶刷新了一批（下次刷新要 {cost * 2} 个）"
+        return Reply("tavern", self._tavern_view(gid, uid, name, lineup, head))
+
+    def tavern_recruit(self, gid: str, uid: str, name: str, no: int | None) -> Reply:
+        """惠惠招募 栏位号：花结晶把她带回去（已经有她就强化一级）。"""
+        closed = self._tavern_closed(gid)
+        if closed:
+            return closed
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        lineup = self._lineup(gid, uid, p)
+        if no is None or not 1 <= no <= len(lineup):
+            return msg(f"用法：惠惠招募 栏位号（1~{len(lineup)}），先发送「惠惠酒馆」看看今天有谁。")
+        offer = lineup[no - 1]
+        v = self.t.find(offer["v"])
+        if offer.get("sold"):
+            return msg(f"{no} 号栏位的{v.name}已经被你招募了。发送「惠惠酒馆刷新」换一批。")
+        owned = self.db.owned_variant(gid, uid, v.name)
+        if owned and all(x["result"].maxed for x in owned):
+            return msg(f"你的{v.name}已经强化到满级，招募她也没法再强化了，换一位吧。")
+        price = self.tavern_price(v.tier)
+        if p["crystals"] < price:
+            return msg(f"招募 {v.tier}【{v.name}】需要 {price} 个惠惠结晶，你只有 {p['crystals']} 个。")
+        self.db.update_player(gid, uid, name=name, crystals=p["crystals"] - price)
+        eng = self.engine()
+        got = self._acquire(gid, uid, eng.build(v), today, eng, log=False)
+        offer["sold"] = True
+        p = self.db.get_player(gid, uid, today)
+        self._save_lineup(gid, uid, lineup, p["tavern_free"], p["tavern_paid"])
+        achs = self.check_achievements(gid, uid, got["result"])
+        p = self.db.get_player(gid, uid, today)
+        return Reply("draw", {
+            "id": got["id"], "result": got["result"], "owner": name, "title": p["title"],
+            "remaining": None, "bonus_left": 0, "used_bonus": False, "pity_left": None,
+            "first": got["first"], "gain": got["gain"], "outcome": got["outcome"],
+            "from_level": got["from_level"], "unlocked": got["unlocked"], "achievements": achs,
+            "compact": False, "tip": "", "region": "", "new_lore": got["new_lore"], "fest_forced": False,
+            "tasks": [], "source": "惠惠酒馆", "spent": price, "crystals": p["crystals"],
+        })
 
     # ---------- 日报 ----------
 

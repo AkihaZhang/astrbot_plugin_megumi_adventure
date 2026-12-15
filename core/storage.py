@@ -148,6 +148,10 @@ NEW_COLUMNS = [
     ("megumi", "build_since", "INTEGER NOT NULL DEFAULT 0"),  # 2.1：开始当建筑工的时间（status='build'）
     ("megumi", "build_points", "REAL NOT NULL DEFAULT 0"),    # 2.1：这次上工累计的建造值
     ("player", "cobuild_date", "TEXT NOT NULL DEFAULT ''"),   # 2.1：最近一次惠惠共建的日期
+    ("player", "tavern_date", "TEXT NOT NULL DEFAULT ''"),    # 2.2：惠惠酒馆，下面三项属于哪一天
+    ("player", "tavern_slots", "TEXT NOT NULL DEFAULT ''"),   # 2.2：今天的招募栏位（JSON）
+    ("player", "tavern_free", "INTEGER NOT NULL DEFAULT 0"),  # 2.2：今天用掉的免费刷新次数
+    ("player", "tavern_paid", "INTEGER NOT NULL DEFAULT 0"),  # 2.2：今天花结晶刷新的次数
 ]
 
 PLAYER_DEFAULTS = {
@@ -157,7 +161,7 @@ PLAYER_DEFAULTS = {
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
     "dispatch_success": 0, "fest_pity": 0, "fest_key": "",
     "task_date": "", "task_draw": 0, "task_dispatch": 0, "task_duel": 0, "task_done": "",
-    "cobuild_date": "",
+    "cobuild_date": "", "tavern_date": "", "tavern_slots": "", "tavern_free": 0, "tavern_paid": 0,
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
@@ -235,6 +239,8 @@ class Storage:
             p["gift_count"] = 0
         if p["task_date"] != today:
             p.update(task_draw=0, task_dispatch=0, task_duel=0, task_done="")
+        if p["tavern_date"] != today:  # 惠惠酒馆每天 0 点换一批，刷新次数也重置
+            p.update(tavern_slots="", tavern_free=0, tavern_paid=0)
         return p
 
     def update_player(self, gid: str, uid: str, **fields) -> None:

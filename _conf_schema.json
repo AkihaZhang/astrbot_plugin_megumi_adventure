@@ -162,6 +162,12 @@
     "description": "极点派遣成功时带回隐藏款的概率（%）",
     "default": 1
   },
+  "dispatch_find_rate": {
+    "type": "float",
+    "description": "派遣冒险成功时带回一只惠惠的概率（%）",
+    "hint": "稀有度按抽卡的权重；这个区域有同稀有度的「故乡」惠惠时就是她们。已经有她就强化一级。不算抽卡，不影响保底。",
+    "default": 10
+  },
   "duel_daily": {
     "type": "int",
     "description": "每人每日主动对决次数",
@@ -221,12 +227,12 @@
   "domain": {
     "type": "object",
     "description": "惠惠共建（惠惠领域）",
-    "hint": "全群一起建造惠惠领域：每人每天「惠惠共建」一次，还能派惠惠当建筑工；建成的建筑给全群加成。",
+    "hint": "全群一起建造惠惠领域：每人每天「惠惠共建」一次，还能派惠惠当建筑工；同一时间只建造或升级一座建筑，建成的建筑给全群加成。",
     "items": {
       "enable": {
         "type": "bool",
         "description": "开启惠惠共建",
-        "hint": "关闭后「惠惠共建 / 惠惠领域 / 惠惠建造」不响应，建筑加成不生效，建筑工也不再产出；已经在工地上的惠惠仍然可以「惠惠收工」。",
+        "hint": "关闭后「惠惠共建 / 惠惠领域 / 惠惠建造 / 惠惠酒馆」不响应，建筑加成不生效，建筑工也不再产出；已经在工地上的惠惠仍然可以「惠惠收工」。",
         "default": true
       },
       "cobuild_points": {
@@ -249,7 +255,7 @@
       "cost_base1": {
         "type": "int",
         "description": "主基地 LV.1 惠惠营地 需要的建造值",
-        "hint": "建筑按顺序一座接一座建，多出的建造值顺延到下一座。建筑的名字和顺序在插件目录 resources/domain.json 里。",
+        "hint": "建造队列按顺序一项接一项建（同一时间只建造或升级一座建筑），多出的建造值顺延到下一项。顺序在插件目录 resources/domain.json 里。",
         "default": 1000
       },
       "value_base1": {
@@ -257,11 +263,37 @@
         "description": "惠惠营地：每人建筑工名额",
         "default": 1
       },
+      "cost_collector1": {
+        "type": "int",
+        "description": "惠惠收集器 LV.1 需要的建造值",
+        "default": 2000
+      },
+      "value_collector1": {
+        "type": "float",
+        "description": "惠惠收集器 LV.1：每人每日兑换次数 +（总共）",
+        "default": 1
+      },
       "cost_base2": {
         "type": "int",
         "description": "主基地 LV.2 惠惠庄园 需要的建造值",
         "hint": "建成时，每位参与过共建的群友各得一只 SSR 建筑惠惠（力量固定 10）；之后第一次共建的群友也能领。",
         "default": 4000
+      },
+      "cost_tavern1": {
+        "type": "int",
+        "description": "惠惠酒馆 LV.1 需要的建造值",
+        "hint": "建成后开放「惠惠酒馆」。招募价格和概率在下面的「惠惠酒馆」分组里。",
+        "default": 3500
+      },
+      "slots_tavern1": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.1：招募栏位数",
+        "default": 3
+      },
+      "free_tavern1": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.1：每日免费刷新次数（总共）",
+        "default": 2
       },
       "cost_workshop": {
         "type": "int",
@@ -273,6 +305,16 @@
         "description": "惠惠工坊：派遣冒险结晶加成（%）",
         "default": 20
       },
+      "cost_collector2": {
+        "type": "int",
+        "description": "惠惠收集器 LV.2 需要的建造值",
+        "default": 4000
+      },
+      "value_collector2": {
+        "type": "float",
+        "description": "惠惠收集器 LV.2：每人每日兑换次数 +（总共）",
+        "default": 3
+      },
       "cost_training": {
         "type": "int",
         "description": "惠惠训练场 需要的建造值",
@@ -282,6 +324,16 @@
         "type": "float",
         "description": "惠惠训练场：派遣冒险成功率加成（%）",
         "default": 5
+      },
+      "cost_tavern2": {
+        "type": "int",
+        "description": "惠惠酒馆 LV.2 需要的建造值",
+        "default": 6000
+      },
+      "free_tavern2": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.2：每日免费刷新次数（总共）",
+        "default": 4
       },
       "cost_base3": {
         "type": "int",
@@ -293,6 +345,17 @@
         "description": "惠惠城堡：每人建筑工名额",
         "default": 2
       },
+      "cost_collector3": {
+        "type": "int",
+        "description": "惠惠收集器 LV.3 需要的建造值",
+        "hint": "排在主基地 LV.3 之后。",
+        "default": 7000
+      },
+      "value_collector3": {
+        "type": "float",
+        "description": "惠惠收集器 LV.3：每人每日兑换次数 +（总共）",
+        "default": 5
+      },
       "cost_wishing": {
         "type": "int",
         "description": "惠惠许愿池 需要的建造值",
@@ -303,6 +366,53 @@
         "description": "惠惠许愿池：许愿结晶减免（%）",
         "default": 20
       },
+      "cost_tavern3": {
+        "type": "int",
+        "description": "惠惠酒馆 LV.3 需要的建造值",
+        "default": 9000
+      },
+      "slots_tavern3": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.3：招募栏位数",
+        "default": 4
+      },
+      "cost_base4": {
+        "type": "int",
+        "description": "主基地 LV.4 惠惠王城 需要的建造值",
+        "default": 15000
+      },
+      "value_base4": {
+        "type": "float",
+        "description": "惠惠王城：每人建筑工名额",
+        "default": 3
+      },
+      "cost_collector4": {
+        "type": "int",
+        "description": "惠惠收集器 LV.4 需要的建造值",
+        "hint": "排在主基地 LV.4 之后。",
+        "default": 10000
+      },
+      "value_collector4": {
+        "type": "float",
+        "description": "惠惠收集器 LV.4：惠惠十连多送几抽",
+        "default": 1
+      },
+      "cost_tavern4": {
+        "type": "int",
+        "description": "惠惠酒馆 LV.4 需要的建造值",
+        "hint": "排在主基地 LV.4 之后。",
+        "default": 11000
+      },
+      "free_tavern4": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.4：每日免费刷新次数（总共）",
+        "default": 6
+      },
+      "slots_tavern4": {
+        "type": "float",
+        "description": "惠惠酒馆 LV.4：招募栏位数",
+        "default": 5
+      },
       "cost_shrine": {
         "type": "int",
         "description": "惠惠神社 需要的建造值",
@@ -312,6 +422,57 @@
         "type": "float",
         "description": "惠惠神社：每人每日抽卡次数 +",
         "default": 1
+      }
+    }
+  },
+  "tavern": {
+    "type": "object",
+    "description": "惠惠酒馆",
+    "hint": "惠惠领域建成惠惠酒馆后开放：每人每天一批来投奔的惠惠（0 点换一批），花结晶招募，已经有她就强化一级。每天可以免费刷新几次（次数和栏位数看酒馆等级，在上面的「惠惠共建」分组里改），用完后花结晶刷新，价格每次翻倍，第二天恢复。招募不算抽卡，不影响保底。",
+    "items": {
+      "rate_r": {
+        "type": "float",
+        "description": "每个栏位出 R 的权重",
+        "default": 65
+      },
+      "rate_sr": {
+        "type": "float",
+        "description": "每个栏位出 SR 的权重",
+        "default": 28
+      },
+      "rate_ssr": {
+        "type": "float",
+        "description": "每个栏位出 SSR 的权重",
+        "hint": "抽卡是 83.5 / 15 / 1.5。酒馆要花结晶招募，所以 SR、SSR 出现得多一些。",
+        "default": 7
+      },
+      "exclusive_pct": {
+        "type": "float",
+        "description": "酒馆专属惠惠的出现比例（%）",
+        "hint": "定好稀有度之后，有这么大的概率是这个稀有度的酒馆专属（R 酒鬼惠惠 / SR 调酒师惠惠 / SSR 酒馆老板娘惠惠），否则是同稀有度的常驻惠惠。酒馆专属不能许愿。",
+        "default": 20
+      },
+      "price_r": {
+        "type": "int",
+        "description": "招募 R 需要的结晶",
+        "default": 10
+      },
+      "price_sr": {
+        "type": "int",
+        "description": "招募 SR 需要的结晶",
+        "default": 40
+      },
+      "price_ssr": {
+        "type": "int",
+        "description": "招募 SSR 需要的结晶",
+        "hint": "许愿 SSR 默认 200。",
+        "default": 150
+      },
+      "refresh_cost": {
+        "type": "int",
+        "description": "免费刷新用完后，第一次花结晶刷新的价格",
+        "hint": "之后每次翻倍（2、4、8……），第二天恢复。",
+        "default": 2
       }
     }
   },

@@ -54,6 +54,7 @@ class Variant:
     fixed: dict[str, int] = field(default_factory=dict)  # 固定不变的属性，例如建筑惠惠力量固定 10
     builder: bool = False  # 当建筑工时有建造加成
     reward: bool = False  # 惠惠领域送的：不进卡池，不能许愿、赠送、分解
+    tavern: bool = False  # 惠惠酒馆专属：只能在酒馆招募，不进卡池，不能许愿
 
     def __post_init__(self) -> None:
         if self.hidden:
@@ -89,17 +90,35 @@ class Region:
 
 @dataclass
 class Build:
-    """惠惠领域里的一座建筑（resources/domain.json）。main 是主基地等级，普通建筑为 0。"""
+    """惠惠领域建造队列里的一项（resources/domain.json）：新建一座建筑，或者把它升一级。
+    同一座建筑的各级共用 family；main 是主基地等级，level 是其他建筑的等级（只有一级的建筑都为 0）。
+    effects 是建成后的加成，同一座建筑取已建成里最高的数值，不同建筑之间累加。"""
     key: str
     name: str
     cost: int
-    effect: str  # builder_slots / gift / dispatch_crystal_pct / dispatch_rate_pct / wish_discount_pct / daily_draws
-    value: float | str = 0
+    effects: dict[str, float | str] = field(default_factory=dict)
     main: int = 0
+    level: int = 0
+    family: str = ""
+    requires: int = 0  # 需要的主基地等级（建造顺序已经保证，这里只用于说明和检查）
+    desc: str = ""  # 加成说明的前缀，例如「开放惠惠酒馆」
+
+    @property
+    def fam(self) -> str:
+        return self.family or ("main" if self.main else self.key)
 
     @property
     def title(self) -> str:
-        return f"主基地 LV.{self.main} {self.name}" if self.main else self.name
+        if self.main:
+            return f"主基地 LV.{self.main} {self.name}"
+        return f"{self.name} LV.{self.level}" if self.level else self.name
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> "Build":
+        raw = dict(raw)
+        if "effect" in raw:  # 2.1.x 的格式：effect + value
+            raw.setdefault("effects", {raw.pop("effect"): raw.pop("value", 0)})
+        return cls(**raw)
 
 
 @dataclass
@@ -134,6 +153,7 @@ class Templates:
     lore: dict[str, dict[str, str]] = field(default_factory=dict)
     rewards: list[Variant] = field(default_factory=list)  # 惠惠领域送的变体
     builds: list[Build] = field(default_factory=list)  # 惠惠领域的建造顺序
+    tavern: list[Variant] = field(default_factory=list)  # 惠惠酒馆专属变体
 
     @classmethod
     def load(cls, path: str | Path) -> Templates:
@@ -152,6 +172,7 @@ class Templates:
             )
         hidden = [Variant(**v, hidden=True) for v in data.get("hidden", [])]
         rewards = [Variant(**v, reward=True) for v in data.get("rewards", [])]
+        tavern = [Variant(**v, tavern=True) for v in data.get("tavern", [])]
         if not variants:
             raise ValueError("templates.json 里至少要有一个常驻变体")
         lore_path = Path(path).with_name("lore.json")
@@ -163,7 +184,7 @@ class Templates:
         builds = []
         if domain_path.exists():
             raw = json.loads(domain_path.read_text(encoding="utf-8"))
-            builds = [Build(**b) for b in raw.get("builds", [])]
+            builds = [Build.from_dict(b) for b in raw.get("builds", [])]
         return cls(
             variants,
             festivals,
@@ -174,6 +195,7 @@ class Templates:
             lore,
             rewards,
             builds,
+            tavern,
         )
 
     def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
@@ -217,8 +239,8 @@ class Templates:
         return None
 
     def all_variants(self) -> list[Variant]:
-        """常驻 + 节日限定 + 隐藏款 + 领域赠送。"""
-        return self.variants + self.all_festival_variants() + self.hidden + self.rewards
+        """常驻 + 节日限定 + 隐藏款 + 领域赠送 + 酒馆专属。"""
+        return self.variants + self.all_festival_variants() + self.hidden + self.rewards + self.tavern
 
     def region(self, text: str) -> Region | None:
         for r in self.regions:

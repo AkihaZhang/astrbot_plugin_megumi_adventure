@@ -624,6 +624,51 @@ def domain_card(p: Painter, d: dict) -> int:
 
 # ---------- 入口 ----------
 
+# ---------- 惠惠酒馆 ----------
+
+def tavern_card(p: Painter, d: dict) -> int:
+    ac = ACCENT.get(d.get("top", "SR"), ACCENT["SR"])
+    y = header(p, M, ac, d["kicker"], "惠惠酒馆", d["tags"])
+    if d.get("headline"):
+        y = extras_block(p, y, [d["headline"]])
+    pad_x = rem(1.1)
+    x0, x1 = M + pad_x, W - M - pad_x
+    y += rem(0.5)
+    for it in d["items"]:
+        h = rem(1.85)
+        cy = y + h / 2
+        sold = it["state"] == "sold"
+        alpha = 0.4 if sold else 1.0
+        p.text(x0, cy, str(it["no"]), rem(0.9), mix(TEXT, 0.45 * alpha), bold=True, anchor="lm")
+        pill(p, x0 + rem(1.3), cy - rem(0.5), it["tier"])
+        price = "已招募" if sold else f"{it['price']} 结晶"
+        note = "" if sold else it["note"]
+        right_w = max(p.width(price, rem(0.78), True), p.width(note, rem(0.58)))
+        name_x = x0 + rem(1.3) + rem(2.4) + rem(0.5)
+        room = x1 - right_w - rem(0.8) - name_x
+        ex = "酒馆专属" if it["exclusive"] else ""
+        ex_w = p.width(ex, rem(0.56)) + rem(0.35) if ex else 0
+        nw = p.text(name_x, cy, p.fit(it["variant"], rem(0.82), room - ex_w), rem(0.82), mix(TEXT, alpha), anchor="lm")
+        if ex:
+            p.text(name_x + nw + rem(0.35), cy, ex, rem(0.56), mix(GOLD, alpha), anchor="lm")
+        if note:
+            p.text(x1, cy - rem(0.38), price, rem(0.78), TEXT, bold=True, anchor="rm")
+            p.text(x1, cy + rem(0.45), note, rem(0.58), GOLD if it["state"] == "new" else mix(TEXT, 0.55), anchor="rm")
+        else:
+            p.text(x1, cy, price, rem(0.78), mix(TEXT, alpha), bold=not sold, anchor="rm")
+        y += h
+        p.line(y, x0, x1, mix((255, 255, 255), 0.05))
+    y += rem(0.7)
+    fs = rem(0.66)
+    for ln in d["lines"]:
+        for part in p.wrap(ln, fs, x1 - x0):
+            p.text(x0, y, part, fs, mix(TEXT, 0.6))
+            y += round(fs * 1.55)
+    y += rem(0.5)
+    y = footer(p, y, "惠惠招募 栏位号 · 惠惠酒馆刷新", d["owner"])
+    return y - M
+
+
 PAINTERS = {
     id(cards.MEGUMI_TMPL): megumi_card,
     id(cards.MULTI_TMPL): multi_card,
@@ -631,6 +676,7 @@ PAINTERS = {
     id(cards.DEX_TMPL): dex_card,
     id(cards.RANK_TMPL): rank_card,
     id(cards.DOMAIN_TMPL): domain_card,
+    id(cards.TAVERN_TMPL): tavern_card,
 }
 
 

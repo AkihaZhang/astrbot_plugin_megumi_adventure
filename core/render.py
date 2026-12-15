@@ -45,6 +45,8 @@ def _ach_lines(achs: list[dict]) -> list[str]:
 def draw_footer(d: dict) -> str:
     r: DrawResult = d["result"]
     parts = [f"#{d['id']}"]
+    if d.get("spent") is not None:
+        parts.append(f"花费 {d['spent']} 结晶，还剩 {d['crystals']}")
     if r.pity_triggered:
         parts.append("保底触发！")
     elif d.get("pity_left") is not None:
@@ -97,8 +99,11 @@ def _draw(d: dict) -> str:
         line = f"{where}{'又遇到了' if again else '抓到了'} {r.tier}【{r.variant}】{_tags(r)}· {state} · {draw_footer(d)}"
         extra = [e for e in draw_extras(d) if not e.startswith(("⬆", "她已经强化到满级"))]
         return line + (" · " + "；".join(extra) if extra else "")
-    where = f"你在【{d['region']}】" if d.get("region") else "你从惠惠大陆"
-    verb = "又遇到了" if again else "抓到了"
+    if d.get("source"):
+        where, verb = f"你在{d['source']}", "招募了"
+    else:
+        where = f"你在【{d['region']}】" if d.get("region") else "你从惠惠大陆"
+        verb = "又遇到了" if again else "抓到了"
     out = [f"{where}{verb} {r.tier}【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
     if r.line:
         out.append(f"「{r.line}」")
@@ -133,6 +138,8 @@ def _multi_tags(it: dict) -> str:
         tags.append("限定保底")
     if it["ten_guard"]:
         tags.append("十连保底")
+    if it.get("gift"):
+        tags.append("收集器赠送")
     return f"（{'·'.join(tags)}）" if tags else ""
 
 
@@ -165,6 +172,8 @@ def multi_summary(d: dict) -> list[str]:
 
 def _multi(d: dict) -> str:
     head = "惠惠大陆十连！" if d["ten"] else f"惠惠大陆 {d['n']} 连！"
+    if d.get("extra"):
+        head = f"惠惠大陆十连 +{d['extra']}！（惠惠收集器多送 {d['extra']} 抽）"
     out = [f"🎉 {head}", LINE]
     for it in d["items"]:
         mark = MARK.get(it["tier"], "")
@@ -262,6 +271,8 @@ def _bag(d: dict) -> str:
         out.append(f"心愿：{d['wish']}（下一抽实现）")
     if d.get("cobuild"):
         out.append(f"惠惠共建：{d['cobuild']}" + (f" · 建筑工 {d['building']} 只" if d.get("building") else ""))
+    if d.get("tavern"):
+        out.append(f"惠惠酒馆：{d['tavern']}")
     return "\n".join(out)
 
 
@@ -290,6 +301,9 @@ def _harvest(d: dict) -> str:
     if d["still_out"]:
         out.append(f"还有 {d['still_out']} 只在冒险中")
     for f in d.get("finds") or []:
+        if f.get("kind") == "find":
+            out.append(find_line(f))
+            continue
         if f.get("outcome") == "enhance":
             out.append(f"🌌 在极点又见到了传说中的 UR【{f['variant']}】，#{f['id']} 强化到了 {f['level']}！")
         elif f.get("outcome") == "max":
@@ -300,6 +314,18 @@ def _harvest(d: dict) -> str:
         out.append(f"🗺 新区域解锁：【{name}】")
     out += _ach_lines(d.get("achievements"))
     return "\n".join(out)
+
+
+def find_line(f: dict) -> str:
+    """派遣冒险带回来的惠惠。"""
+    who = f"#{f['by_id']} {f['by']}" + (f"在【{f['region']}】" if f.get("region") else "")
+    match f.get("outcome"):
+        case "enhance":
+            return f"🎒 {who}又遇到了 {f['tier']}【{f['variant']}】，#{f['id']} 强化到了 {f['level']}！"
+        case "max":
+            return f"🎒 {who}又遇到了 {f['tier']}【{f['variant']}】，她已满级，换成 {f['gain']} 个结晶"
+    return (f"🎒 {who}遇到了 {f['tier']}【{f['variant']}】，带她一起回来了！（#{f['id']}"
+            + ("，新图鉴" if f.get("first") else "") + "）")
 
 
 def _duel(d: dict) -> str:
@@ -364,6 +390,8 @@ def _domain(d: dict) -> str:
         out.append(LINE)
     for b in d["buildings"]:
         out.append(f"{DOMAIN_MARK[b['state']]} {b['title']} — {b['effect']}")
+    if d.get("upcoming"):
+        out.append("接下来：" + " → ".join(d["upcoming"]))
     if d["bonuses"]:
         out.append(LINE)
         out.append("全群加成：" + " · ".join(d["bonuses"]))
@@ -374,6 +402,35 @@ def _domain(d: dict) -> str:
     out.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做（发送「惠惠共建」）'} · 你累计贡献 {d['my_points']}")
     if d["rows"]:
         out.append("贡献榜：" + "  ".join(f"{i}. {r['name']} {r['points']}" for i, r in enumerate(d["rows"], 1)))
+    return "\n".join(out)
+
+
+TAVERN_STATE = {"new": "🆕", "enhance": "⬆", "max": "⛔", "sold": "✔"}
+
+
+def tavern_foot(d: dict) -> str:
+    if d["free_left"]:
+        refresh = f"今天还能免费刷新 {d['free_left']}/{d['free_total']} 次"
+    else:
+        refresh = f"免费刷新用完了，再刷新 {d['refresh_cost']} 结晶（每次翻倍）"
+    return f"{refresh} · 你有 {d['crystals']} 个结晶"
+
+
+def _tavern(d: dict) -> str:
+    out = [f"🍺 惠惠酒馆 LV.{d['level']} · {d['owner']}"]
+    if d.get("headline"):
+        out.append(d["headline"])
+    out.append(LINE)
+    for it in d["items"]:
+        excl = "·酒馆专属" if it["exclusive"] else ""
+        price = "" if it["state"] == "sold" else f" {it['price']} 结晶"
+        out.append(f"{it['no']}. [{it['tier']}{excl}] {it['variant']}{price} {TAVERN_STATE[it['state']]}{it['note']}")
+    out.append(LINE)
+    out.append(tavern_foot(d))
+    out.append(f"每个栏位：{d['rates']}")
+    if d.get("exclusive"):
+        out.append(f"酒馆专属：{d['exclusive']}")
+    out.append("招募：惠惠招募 栏位号 · 换一批：惠惠酒馆刷新")
     return "\n".join(out)
 
 
@@ -412,7 +469,7 @@ HELP = """惠惠大陆大冒险 指令
 惠惠分解 #编号 — 换成结晶
 ━━━━━━━━━━
 惠惠地图 — 区域与探索进度
-惠惠派遣 #编号 [区域] / 惠惠收获
+惠惠派遣 #编号 [区域] / 惠惠收获（冒险成功有机会带回一只惠惠）
 惠惠对决 @某人 [#编号]
 惠惠赠送 #编号 @某人
 惠惠任务 — 每日任务进度
@@ -424,6 +481,8 @@ HELP = """惠惠大陆大冒险 指令
 惠惠领域 — 建筑进度、加成和贡献榜
 惠惠建造 #编号 — 派惠惠当建筑工（按力量每小时出力）
 惠惠收工 #编号 — 叫建筑工回来
+惠惠酒馆 — 酒馆建成后，花结晶招募来投奔的惠惠
+惠惠招募 栏位号 / 惠惠酒馆刷新 — 招募 / 换一批
 ━━━━━━━━━━
 管理员：惠惠管理 开启|关闭|状态
 惠惠管理 发放次数|发放结晶 数量 @某人
@@ -458,6 +517,8 @@ def to_text(reply: Reply) -> str:
             return _report(d)
         case "map":
             return _map(d)
+        case "tavern":
+            return _tavern(d)
         case "domain":
             return _domain(d)
         case "archive":

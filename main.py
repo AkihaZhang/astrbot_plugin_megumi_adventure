@@ -499,6 +499,34 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, await self._call(self.svc.recall_builder, gid, uid, draw_id))
 
+    # ---------- 惠惠酒馆 ----------
+
+    @filter.regex(r"^惠惠酒馆$")
+    async def megumi_tavern(self, event: AstrMessageEvent):
+        """惠惠酒馆：今天来投奔的惠惠，花结晶招募"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.tavern, gid, uid, name))
+
+    @filter.regex(r"^惠惠酒馆刷新$")
+    async def megumi_tavern_refresh(self, event: AstrMessageEvent):
+        """惠惠酒馆换一批：先用免费次数，用完后花结晶"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.tavern_refresh, gid, uid, name))
+
+    @filter.regex(r"^惠惠招募")
+    async def megumi_recruit(self, event: AstrMessageEvent):
+        """惠惠招募 栏位号：在惠惠酒馆招募一位"""
+        if not (gid := self._gid(event)):
+            return
+        uid, name = self._who(event)
+        no = self._num(self._text(event)[4:])
+        yield await self._reply(event, await self._call(self.svc.tavern_recruit, gid, uid, name, no))
+
     @filter.regex(r"^惠惠帮助$")
     async def megumi_help(self, event: AstrMessageEvent):
         """指令列表"""

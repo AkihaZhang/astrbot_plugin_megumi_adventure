@@ -1,12 +1,21 @@
 {
-  "_说明": "惠惠领域（惠惠共建）。builds 按顺序一座接一座建，多出的建造值顺延到下一座。key 不要改（数据库按 key 记录哪些已经建成），新建筑可以追加在末尾。main 是主基地等级（普通建筑不写）。cost 和数值型 value 是默认值，以 WebUI 插件配置「各建筑需要的建造值」「建筑加成数值」为准。effect：builder_slots 每人建筑工名额（取已建成里最大的）、gift 每人送一只 value 指定的变体（templates.json 的 rewards）、dispatch_crystal_pct 派遣冒险结晶 +%、dispatch_rate_pct 派遣冒险成功率 +%、wish_discount_pct 许愿结晶 -%、daily_draws 每人每日抽卡 +次。改完重载插件即可。",
+  "_说明": "惠惠领域（惠惠共建）。builds 是建造队列：按顺序一项接一项建，同一时间只建造或升级一座建筑，多出的建造值顺延到下一项。同一座建筑的各级用同一个 family，level 是等级；主基地用 main 表示等级。key 不要改（数据库按 key 记录哪些已经建成），新的项目可以插在任意位置。requires 是需要的主基地等级，只用来提示，顺序要自己排在对应主基地之后。cost 和数值是默认值，以 WebUI 插件配置「惠惠共建」分组为准。effects：builder_slots 每人建筑工名额、gift 每人送一只指定的变体（templates.json 的 rewards）、dispatch_crystal_pct 派遣冒险结晶 +%、dispatch_rate_pct 派遣冒险成功率 +%、wish_discount_pct 许愿结晶 -%、daily_draws 每人每日抽卡 +次、exchange_daily 每人每日兑换 +次、ten_extra 惠惠十连多送几抽、tavern_slots 惠惠酒馆招募栏位、tavern_free 惠惠酒馆每日免费刷新次数。同一座建筑取已建成的最高一级的数值，不同建筑之间累加。改完重载插件即可。",
   "builds": [
-    {"key": "base1", "name": "惠惠营地", "main": 1, "cost": 1000, "effect": "builder_slots", "value": 1},
-    {"key": "base2", "name": "惠惠庄园", "main": 2, "cost": 4000, "effect": "gift", "value": "建筑惠惠"},
-    {"key": "workshop", "name": "惠惠工坊", "cost": 6000, "effect": "dispatch_crystal_pct", "value": 20},
-    {"key": "training", "name": "惠惠训练场", "cost": 6000, "effect": "dispatch_rate_pct", "value": 5},
-    {"key": "base3", "name": "惠惠城堡", "main": 3, "cost": 10000, "effect": "builder_slots", "value": 2},
-    {"key": "wishing", "name": "惠惠许愿池", "cost": 12000, "effect": "wish_discount_pct", "value": 20},
-    {"key": "shrine", "name": "惠惠神社", "cost": 20000, "effect": "daily_draws", "value": 1}
+    {"key": "base1", "name": "惠惠营地", "main": 1, "cost": 1000, "effects": {"builder_slots": 1}},
+    {"key": "collector1", "name": "惠惠收集器", "family": "collector", "level": 1, "cost": 2000, "effects": {"exchange_daily": 1}},
+    {"key": "base2", "name": "惠惠庄园", "main": 2, "cost": 4000, "effects": {"gift": "建筑惠惠"}},
+    {"key": "tavern1", "name": "惠惠酒馆", "family": "tavern", "level": 1, "cost": 3500, "desc": "开放惠惠酒馆", "effects": {"tavern_slots": 3, "tavern_free": 2}},
+    {"key": "workshop", "name": "惠惠工坊", "cost": 6000, "effects": {"dispatch_crystal_pct": 20}},
+    {"key": "collector2", "name": "惠惠收集器", "family": "collector", "level": 2, "cost": 4000, "effects": {"exchange_daily": 3}},
+    {"key": "training", "name": "惠惠训练场", "cost": 6000, "effects": {"dispatch_rate_pct": 5}},
+    {"key": "tavern2", "name": "惠惠酒馆", "family": "tavern", "level": 2, "cost": 6000, "effects": {"tavern_free": 4}},
+    {"key": "base3", "name": "惠惠城堡", "main": 3, "cost": 10000, "effects": {"builder_slots": 2}},
+    {"key": "collector3", "name": "惠惠收集器", "family": "collector", "level": 3, "requires": 3, "cost": 7000, "effects": {"exchange_daily": 5}},
+    {"key": "wishing", "name": "惠惠许愿池", "cost": 12000, "effects": {"wish_discount_pct": 20}},
+    {"key": "tavern3", "name": "惠惠酒馆", "family": "tavern", "level": 3, "cost": 9000, "effects": {"tavern_slots": 4}},
+    {"key": "base4", "name": "惠惠王城", "main": 4, "cost": 15000, "effects": {"builder_slots": 3}},
+    {"key": "collector4", "name": "惠惠收集器", "family": "collector", "level": 4, "requires": 4, "cost": 10000, "effects": {"ten_extra": 1}},
+    {"key": "tavern4", "name": "惠惠酒馆", "family": "tavern", "level": 4, "requires": 4, "cost": 11000, "effects": {"tavern_free": 6, "tavern_slots": 5}},
+    {"key": "shrine", "name": "惠惠神社", "cost": 20000, "effects": {"daily_draws": 1}}
   ]
 }
