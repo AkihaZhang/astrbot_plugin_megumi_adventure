@@ -10,12 +10,12 @@ import random
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
-from .gacha import (LEVEL_RANK, LEVELS, ROLL_TIERS, TIER_RANK, TIERS, TOP_BURST_TIER, DrawResult, GachaEngine,
-                    Region, Templates, short_name)
+from .gacha import (LEVEL_RANK, LEVELS, ROLL_TIERS, TIER_RANK, TIERS, TOP_BURST_TIER, Build, DrawResult,
+                    GachaEngine, Region, Templates, Variant, short_name)
 from .storage import Storage
 
 LEVELS_BY_RANK = dict(enumerate(LEVELS))
@@ -27,6 +27,14 @@ DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
 DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
 WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 200)}
 UNLUCKY_STREAK = 70  # 要小于保底抽数（默认 80），否则不可能达成
+# 惠惠领域建筑的加成说明（domain.json 的 effect）
+EFFECT_TEXT = {
+    "builder_slots": "每人 {} 个建筑工名额",
+    "dispatch_crystal_pct": "派遣冒险结晶 +{}%",
+    "dispatch_rate_pct": "派遣冒险成功率 +{}%",
+    "wish_discount_pct": "许愿结晶 -{}%",
+    "daily_draws": "每人每日抽卡 +{} 次",
+}
 # 性格克制环：每个性格克制下一个，最后一个克制第一个
 COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
                 "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
@@ -86,6 +94,13 @@ def fmt_left(seconds: int) -> str:
     if h:
         return f"{h} 小时"
     return f"{max(m, 1)} 分钟"
+
+
+def fmt_eta(seconds: float) -> str:
+    """预计还要多久：两天以上按天显示。"""
+    if seconds >= 2 * 86400:
+        return f"{seconds / 86400:.1f} 天"
+    return fmt_left(int(seconds))
 
 
 class MegumiService:
@@ -149,7 +164,7 @@ class MegumiService:
 
     def sync_tiers(self) -> int:
         """启动时调用：按 templates.json 同步每只惠惠的稀有度（改了分档也不用迁移数据）。"""
-        tiers = {v.name: v.tier for v in self.t.variants + self.t.all_festival_variants() + self.t.hidden}
+        tiers = {v.name: v.tier for v in self.t.all_variants()}
         return self.db.sync_tiers(tiers)
 
     def _own_idle(self, gid: str, uid: str, draw_id: int, action: str) -> tuple[dict | None, Reply | None]:
@@ -158,6 +173,9 @@ class MegumiService:
             return None, msg(f"你在本群没有编号 #{draw_id} 的惠惠。")
         if row["status"] == "dispatch":
             return None, msg(f"#{draw_id} {row['result'].variant} 正在冒险中，回来后才能{action}。")
+        if row["status"] == "build":
+            return None, msg(f"#{draw_id} {row['result'].variant} 正在惠惠领域当建筑工，"
+                             f"发送「惠惠收工 #{draw_id}」叫她回来后才能{action}。")
         return row, None
 
     def _region_name(self, r: DrawResult) -> str:
@@ -191,15 +209,15 @@ class MegumiService:
         self._group_hits.setdefault(gid, deque()).append(now_m)
         self._last_draw[(gid, uid)] = now_m
 
-    def _available(self, p: dict) -> int | None:
+    def _available(self, gid: str, p: dict) -> int | None:
         """还能抽几次（今日剩余 + 额外次数）；不限次数时返回 None。"""
-        daily = self.cfg_int("daily_limit", 10)
+        daily = self.daily_limit(gid)
         if daily <= 0:
             return None
         return max(0, daily - p["today_count"]) + p["bonus_draws"]
 
-    def _out_of_draws(self, p: dict) -> Reply:
-        daily = self.cfg_int("daily_limit", 10)
+    def _out_of_draws(self, gid: str, p: dict) -> Reply:
+        daily = self.daily_limit(gid)
         cost = self.cfg_int("exchange_cost", 5)
         hint = f"\n你有 {p['crystals']} 个惠惠结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
         return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
@@ -239,7 +257,7 @@ class MegumiService:
         today = self.today()
         today_d = self.now().date()
         p = self.db.get_player(gid, uid, today)
-        daily = self.cfg_int("daily_limit", 10)
+        daily = self.daily_limit(gid)
         use_bonus = daily > 0 and p["today_count"] >= daily
         wish = self.t.find(p["wish"]) if p["wish"] else None
         # 限定保底：活动期内连续 N 抽没出限定，下一抽必出
@@ -278,9 +296,9 @@ class MegumiService:
         if blocked:
             return blocked
         p = self.db.get_player(gid, uid, self.today())
-        avail = self._available(p)
+        avail = self._available(gid, p)
         if avail is not None and avail <= 0:
-            return self._out_of_draws(p)
+            return self._out_of_draws(gid, p)
         one = self._draw_one(gid, uid, name, self.engine())
         self._pass_gate(gid, uid)
         task_lines = self.task_progress(gid, uid, "draw", 1)
@@ -305,9 +323,9 @@ class MegumiService:
             return blocked
         n = max(1, min(int(n), 10))
         p = self.db.get_player(gid, uid, self.today())
-        avail = self._available(p)
+        avail = self._available(gid, p)
         if avail is not None and avail <= 0:
-            return self._out_of_draws(p)
+            return self._out_of_draws(gid, p)
         if avail is not None and avail < n:
             if strict:
                 cost = self.cfg_int("exchange_cost", 5)
@@ -521,7 +539,9 @@ class MegumiService:
                      + " ".join(f"{t}×{held.get(t, 0)}" for t in reversed(TIERS)) + f"），强化满级 {ov['maxed']} 只")
         avg = ov["crystals"] / ov["players"] if ov["players"] else 0
         lines.append(f"惠惠结晶：全群 {ov['crystals']} 个，人均 {avg:.1f}")
-        lines.append(f"派遣中：{ov['dispatching']} 只")
+        lines.append(f"派遣中：{ov['dispatching']} 只 · 当建筑工：{ov['building']} 只")
+        if (dl := self.domain_line(gid, today)):
+            lines.append(dl.replace("惠惠领域：", "惠惠领域今日：", 1))
         fest = self.t.active_festival(self.now().date())
         lines.append(f"当前活动：{fest.name if fest else '无'}")
         ev = self.event_region(gid)
@@ -531,6 +551,8 @@ class MegumiService:
     # ---------- 查询 ----------
 
     def _status_label(self, row: dict, now_ts: int) -> str:
+        if row["status"] == "build":
+            return "惠惠领域 · 建造中"
         if row["status"] != "dispatch":
             return ""
         left = row["dispatch_end"] - now_ts
@@ -572,7 +594,7 @@ class MegumiService:
         })
 
     def ranking(self, gid: str) -> Reply:
-        return Reply("ranking", {"rows": self.db.ranking(gid, 10)}, at=False)
+        return Reply("ranking", {"rows": self.db.ranking(gid, 10, [v.name for v in self.t.rewards])}, at=False)
 
     def detail(self, gid: str, draw_id: int) -> Reply:
         row = self.db.get_megumi(gid, draw_id)
@@ -606,7 +628,7 @@ class MegumiService:
     def bag(self, gid: str, uid: str, name: str) -> Reply:
         today = self.today()
         p = self.db.get_player(gid, uid, today)
-        daily = self.cfg_int("daily_limit", 10)
+        daily = self.daily_limit(gid)
         ex_max = self.cfg_int("exchange_daily_max", 5)
         pity = self.cfg_int("pity_threshold", 80)
         dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
@@ -620,6 +642,9 @@ class MegumiService:
             "dispatch": f"{len(dispatching)}/{self.cfg_int('dispatch_max', 2)}",
             "pity_left": pity - p["pity"] if pity > 0 else None,
             "explore": f"{len(self.t.unlocked_regions(p['dispatch_success']))}/{len(self.t.regions)}",
+            "cobuild": (("今天已完成" if p["cobuild_date"] == today else "今天还没做（发送「惠惠共建」）")
+                        if self.domain_on() and self.db.domain_get(gid) is not None else ""),
+            "building": len(self.db.list_user(gid, uid, limit=0, status="build")),
         })
 
     # ---------- 结晶玩法 ----------
@@ -629,6 +654,8 @@ class MegumiService:
         if err:
             return err
         r: DrawResult = row["result"]
+        if self._is_reward(r.variant):
+            return msg(f"{r.variant}是惠惠领域送给大家的伙伴，不能分解。")
         lock = self.cfg_float("gift_lock_days", 7) * 86400
         left = int(row.get("gifted_at", 0) + lock - self.now().timestamp())
         if row.get("gifted_at") and left > 0:
@@ -690,16 +717,23 @@ class MegumiService:
             return msg("找不到这个变体，变体名可以在「惠惠图鉴」里查看。")
         if v.hidden:
             return msg("隐藏款不能许愿，只能靠缘分（或者去惠惠极点碰碰运气）。")
+        if v.reward:
+            return msg(f"{v.name}不在卡池里，惠惠领域的庄园建成后，参与共建就能领到。")
         off_season = v.festival is not None and v not in self.t.active_festival_variants(self.now().date())
         key, default = WISH_COST.get(v.tier, WISH_COST["SSR"])
         cost = self.cfg_int(key, default)
         if off_season:
             cost = max(cost, self.cfg_int("wish_cost_offseason", 200))
+        discount = min(100.0, self.domain_bonus(gid, "wish_discount_pct"))
+        if discount:
+            cost = max(0, round(cost * (1 - discount / 100)))
         if p["crystals"] < cost:
             extra = "（限定变体在活动期以外许愿更贵）" if off_season else ""
             return msg(f"许愿 {v.tier}【{v.name}】需要 {cost} 个惠惠结晶{extra}，你只有 {p['crystals']} 个。")
         self.db.update_player(gid, uid, wish=v.name, crystals=p["crystals"] - cost)
         note = "（活动期以外的限定许愿）" if off_season else ""
+        if discount:
+            note += f"（惠惠许愿池 -{discount:g}%）"
         return msg(f"消耗 {cost} 个惠惠结晶，向惠惠大陆许愿 {v.tier}【{v.name}】{note}。"
                    f"下一次冒险必定遇到她（已经有她的话就给她强化一级）。")
 
@@ -756,12 +790,14 @@ class MegumiService:
         self.db.update_megumi(draw_id, status="dispatch", dispatch_end=end, dispatch_region=region.key,
                               dispatch_event=int(is_event))
         back = datetime.fromtimestamp(end, now.tzinfo).strftime("%H:%M")
-        rate = self.dispatch_rate(r, region)
+        train = self.domain_bonus(gid, "dispatch_rate_pct")
+        rate = self.dispatch_rate(r, region, train / 100)
         home = self.t.region_of(r.variant) == region
         text = (f"#{draw_id} {r.variant} 出发前往【{region.name}】！预计 {back} 归来"
                 f"（{fmt_left(end - int(now.timestamp()))}）。\n"
                 f"这里看重{region.focus}，成功率约 {int(rate * 100)}%"
                 + ("（回到故乡 +10%）" if home else "")
+                + (f"（惠惠训练场 +{train:g}%）" if train else "")
                 + f"，奖励 ×{region.mult:g}。归来后发送「惠惠收获」领取。")
         if is_event:
             text += f"\n🌾 今天是【{region.name}】的丰收日，这次冒险成功的结晶 ×{self.cfg_float('harvest_day_mult', 2):g}！"
@@ -770,11 +806,12 @@ class MegumiService:
         lines = self.task_progress(gid, uid, "dispatch", 1)
         return msg(text + ("\n" + "\n".join(lines) if lines else ""))
 
-    def dispatch_rate(self, r: DrawResult, region: Region | None = None) -> float:
+    def dispatch_rate(self, r: DrawResult, region: Region | None = None, bonus: float = 0) -> float:
+        """派遣成功率。bonus 是惠惠训练场之类的额外加成（0.05 = +5%）。"""
         region = region or self.t.region("north_gate")
         if region is None:  # 没有区域数据时退回旧公式
-            return min(0.95, 0.4 + (r.stats.get("体力", 0) + r.stats.get("速度", 0)) * 0.03)
-        rate = region.base + (r.stats.get(region.focus, 0) + r.stats.get("体力", 0)) * 0.025
+            return min(0.95, 0.4 + (r.stats.get("体力", 0) + r.stats.get("速度", 0)) * 0.03 + bonus)
+        rate = region.base + (r.stats.get(region.focus, 0) + r.stats.get("体力", 0)) * 0.025 + bonus
         if self.t.region_of(r.variant) == region:
             rate += 0.1
         return max(0.05, min(0.95, rate))
@@ -803,11 +840,13 @@ class MegumiService:
         crystals = draws = successes = 0
         events, finds = [], []
         pole_rate = self.cfg_float("pole_hidden_rate", 1) / 100
+        rate_bonus = self.domain_bonus(gid, "dispatch_rate_pct") / 100
+        crystal_bonus = 1 + self.domain_bonus(gid, "dispatch_crystal_pct") / 100
         for row in ready:
             r: DrawResult = row["result"]
             region = self.t.region(row.get("dispatch_region") or "north_gate")
-            success = self.rng.random() < self.dispatch_rate(r, region)
-            mult = region.mult if region else 1.0
+            success = self.rng.random() < self.dispatch_rate(r, region, rate_bonus)
+            mult = (region.mult if region else 1.0) * crystal_bonus
             harvest = success and bool(row.get("dispatch_event"))
             if harvest:
                 mult *= self.cfg_float("harvest_day_mult", 2)
@@ -835,9 +874,11 @@ class MegumiService:
         after = self.t.unlocked_regions(p["dispatch_success"] + successes)
         unlocked = [x.name for x in after if x.key not in before]
         achs = self.check_achievements(gid, uid)
+        workshop = self.domain_bonus(gid, "dispatch_crystal_pct")
         return Reply("harvest", {"events": events, "crystals": crystals, "draws": draws,
                                  "still_out": len(busy) - len(ready), "achievements": achs,
-                                 "unlocked": unlocked, "finds": finds})
+                                 "unlocked": unlocked, "finds": finds,
+                                 "domain_note": f"惠惠工坊加成：成功的冒险结晶 +{workshop:g}%" if workshop else ""})
 
     def world_map(self, gid: str, uid: str, name: str) -> Reply:
         p = self.db.get_player(gid, uid, self.today())
@@ -964,6 +1005,8 @@ class MegumiService:
         if err:
             return err
         r: DrawResult = row["result"]
+        if self._is_reward(r.variant):
+            return msg(f"{r.variant}是惠惠领域送给每个人的伙伴，不能转送。")
         self.db.update_megumi(draw_id, user_id=target, gifted_at=int(self.now().timestamp()))
         self.db.update_player(gid, uid, gift_count=p["gift_count"] + 1, gift_date=today)
         self.db.add_dex(gid, target, r.variant, r.rank)
@@ -973,6 +1016,353 @@ class MegumiService:
                     f"收到的惠惠 {self.cfg_float('gift_lock_days', 7):g} 天内不能分解。")
         reply.mention = [target]
         return reply
+
+    # ---------- 惠惠领域（惠惠共建） ----------
+
+    def dcfg(self, key: str, default):
+        """读 WebUI「惠惠共建」分组里的配置，类型跟默认值一致。"""
+        d = self._cfg("domain", None)
+        v = d.get(key) if isinstance(d, dict) else None
+        if v is None or v == "":
+            return default
+        try:
+            return type(default)(v)
+        except (TypeError, ValueError):
+            return default
+
+    def domain_on(self) -> bool:
+        return bool(self.dcfg("enable", True))
+
+    def builds(self) -> list[Build]:
+        """建造顺序。需要的建造值和加成数值以 WebUI 配置为准，没配就用 domain.json。"""
+        out = []
+        for b in self.t.builds:
+            cost = max(1, self.dcfg(f"cost_{b.key}", int(b.cost)))
+            value = b.value if isinstance(b.value, str) else self.dcfg(f"value_{b.key}", float(b.value))
+            out.append(replace(b, cost=cost, value=value))
+        return out
+
+    @staticmethod
+    def _current(builds: list[Build], done: dict) -> Build | None:
+        return next((b for b in builds if b.key not in done), None)
+
+    def effect_text(self, b: Build) -> str:
+        if b.effect == "gift":
+            v = self.t.find(str(b.value))
+            return f"每人一只 {v.tier} {v.name}" if v else f"每人一只{b.value}"
+        tmpl = EFFECT_TEXT.get(b.effect)
+        return tmpl.format(f"{float(b.value):g}") if tmpl else b.effect
+
+    def domain_bonus(self, gid: str, effect: str) -> float:
+        """已建成建筑的加成：建筑工名额取最大值，其他累加。共建关闭时都不生效。"""
+        if not self.domain_on() or not self.t.builds:
+            return 0
+        done = self.db.domain_done(gid)
+        vals = [float(b.value) for b in self.builds() if b.key in done and b.effect == effect]
+        if not vals:
+            return 0
+        return max(vals) if effect == "builder_slots" else sum(vals)
+
+    def daily_limit(self, gid: str) -> int:
+        """每日次数（含惠惠神社的加成）；0 表示不限。"""
+        daily = self.cfg_int("daily_limit", 10)
+        return daily + int(self.domain_bonus(gid, "daily_draws")) if daily > 0 else daily
+
+    def builder_rate(self, r: DrawResult) -> float:
+        """一只建筑工每小时的建造值：力量 × 系数，建筑惠惠再加成。"""
+        rate = r.stats.get("力量", 0) * self.dcfg("build_per_strength", 1.0)
+        v = self.t.find(r.variant)
+        if v is not None and v.builder:
+            rate *= 1 + self.dcfg("builder_bonus", 50) / 100
+        return round(rate, 2)
+
+    def _is_reward(self, variant: str) -> bool:
+        v = self.t.find(variant)
+        return bool(v and v.reward)
+
+    def _give_reward(self, gid: str, uid: str, variant: Variant) -> dict | None:
+        """送一只领域赠送的惠惠；已经有了就不送。"""
+        if self.db.owned_variant(gid, uid, variant.name):
+            return None
+        eng = self.engine()
+        return self._acquire(gid, uid, eng.build(variant), self.today(), eng, log=False)
+
+    def _advance(self, gid: str, progress: float, now_ts: int) -> list[dict]:
+        """记上进度，够了就建成（可以连建好几座），多出的顺延。全部建成时建筑工自动收工。"""
+        builds = self.builds()
+        done = self.db.domain_done(gid)
+        finished = []
+        while (cur := self._current(builds, done)) is not None and progress >= cur.cost:
+            progress -= cur.cost
+            self.db.domain_mark_done(gid, cur.key, now_ts)
+            done[cur.key] = now_ts
+            item = {"key": cur.key, "title": cur.title, "effect": self.effect_text(cur), "gifts": 0, "gift": ""}
+            if cur.effect == "gift" and (v := self.t.find(str(cur.value))):
+                item["gift"] = f"{v.tier} {v.name}"
+                item["gifts"] = sum(1 for c in self.db.domain_contrib(gid)
+                                    if self._give_reward(gid, c["user_id"], v))
+            finished.append(item)
+        if builds and self._current(builds, done) is None:
+            released = self.db.release_builders(gid)
+            if finished:
+                finished[-1]["released"] = released
+        self.db.domain_set(gid, progress, now_ts)
+        return finished
+
+    def settle_domain(self, gid: str) -> list[dict]:
+        """把上次结算以来建筑工的产出记上。返回这次建成的建筑。"""
+        d = self.db.domain_get(gid)
+        if d is None:
+            return []
+        now_ts = int(self.now().timestamp())
+        if not self.domain_on():
+            self.db.domain_set(gid, d["progress"], now_ts)
+            return []
+        dt = max(0, now_ts - d["last_settle"])
+        gains: dict[str, float] = {}
+        if dt:
+            for m in self.db.builders(gid):
+                g = self.builder_rate(m["result"]) * dt / 3600
+                gains[m["user_id"]] = gains.get(m["user_id"], 0) + g
+                self.db.update_megumi(m["id"], build_points=m["build_points"] + g)
+        today = self.today()
+        for u, g in gains.items():
+            self.db.domain_add(gid, today, u, g)
+        return self._advance(gid, d["progress"] + sum(gains.values()), now_ts)
+
+    def domain_news(self, gid: str, finished: list[dict]) -> list[str]:
+        """建成公告。"""
+        if not finished:
+            return []
+        lines = []
+        for f in finished:
+            lines.append(f"🎉 惠惠领域【{f['title']}】建成了！全群加成：{f['effect']}")
+            if f["gifts"]:
+                lines.append(f"🎁 {f['gifts']} 位参与过共建的群友各获得一只 {f['gift']}，发送「我的惠惠」查看。"
+                             f"之后第一次共建的群友也能领到。")
+        builds = self.builds()
+        cur = self._current(builds, self.db.domain_done(gid))
+        if cur is None:
+            lines.append("🏰 惠惠领域全部建成！感谢大家，建筑工们都收工回家了。")
+        else:
+            lines.append(f"下一座开工：{cur.title}（需要 {cur.cost} 建造值，建成后{self.effect_text(cur)}）")
+        return lines
+
+    def domain_tick(self, gid: str) -> str:
+        """后台定时结算；有建筑建成时返回要发到群里的公告。"""
+        return "\n".join(self.domain_news(gid, self.settle_domain(gid)))
+
+    def _progress_line(self, gid: str) -> str:
+        d = self.db.domain_get(gid)
+        cur = self._current(self.builds(), self.db.domain_done(gid))
+        if d is None or cur is None:
+            return ""
+        pct = min(100, int(d["progress"] * 100 / cur.cost))
+        rate = sum(self.builder_rate(m["result"]) for m in self.db.builders(gid))
+        return (f"【{cur.title}】{int(d['progress'])}/{cur.cost}（{pct}%）"
+                + (f" · 建筑工每小时 +{rate:g}" if rate else ""))
+
+    def cobuild(self, gid: str, uid: str, name: str) -> Reply:
+        """惠惠共建：每人每天一次，给正在建的建筑加建造值。群里第一次共建时领域开工。"""
+        if not self.domain_on():
+            return msg("惠惠共建没有开启。")
+        if not self.t.builds:
+            return msg("惠惠领域的建筑表是空的（resources/domain.json）。")
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        if p["cobuild_date"] == today:
+            line = self._progress_line(gid)
+            return msg("你今天已经共建过了，明天再来吧！" + (f"\n正在建造{line}" if line else ""))
+        lines = []
+        now_ts = int(self.now().timestamp())
+        if self.db.domain_get(gid) is None:
+            self.db.domain_start(gid, now_ts)
+            first = self.builds()[0]
+            lines.append(f"🏗 本群的惠惠领域开工了！第一座：{first.title}（需要 {first.cost} 建造值）")
+        finished = self.settle_domain(gid)
+        cur = self._current(self.builds(), self.db.domain_done(gid))
+        if cur is None:
+            return msg("\n".join(self.domain_news(gid, finished) or ["惠惠领域已经全部建成啦！发送「惠惠领域」看看全群加成。"]))
+        pts = self.dcfg("cobuild_points", 100)
+        self.db.update_player(gid, uid, name=name, cobuild_date=today)
+        self.db.domain_add(gid, today, uid, pts)
+        d = self.db.domain_get(gid)
+        finished += self._advance(gid, d["progress"] + pts, now_ts)
+        lines.append(f"🧱 你为【{cur.title}】添了 {pts} 建造值！")
+        news = self.domain_news(gid, finished)
+        line = self._progress_line(gid)
+        if news:
+            lines += news
+        elif line:
+            lines.append(f"正在建造{line}")
+        # 庄园建成之后才来的群友：共建一次也能领到建筑惠惠
+        for b in self.builds():
+            if b.effect == "gift" and b.key in self.db.domain_done(gid) and (v := self.t.find(str(b.value))):
+                got = self._give_reward(gid, uid, v)
+                if got:
+                    lines.append(f"🎁 你领到了一只 {v.tier} {v.name} #{got['id']}，"
+                                 f"发送「惠惠建造 #{got['id']}」派她去工地（建造 +{self.dcfg('builder_bonus', 50)}%）。")
+        if (self.domain_bonus(gid, "builder_slots") > 0 and self._current(self.builds(), self.db.domain_done(gid))
+                and not self.db.list_user(gid, uid, limit=1, status="build")):
+            lines.append("💡 发送「惠惠建造 #编号」派惠惠去当建筑工，每小时按她的力量增加建造值。")
+        return msg("\n".join(lines))
+
+    def _builder_slots_hint(self) -> str:
+        first = next((b for b in self.builds() if b.effect == "builder_slots"), None)
+        return f"{first.title if first else '主基地'}建成后才能派惠惠当建筑工。"
+
+    def builder_usage(self, gid: str, uid: str) -> Reply:
+        """「惠惠建造」没带编号：用法、自己的建筑工和推荐人选。"""
+        lines = ["用法：惠惠建造 #编号 — 派一只惠惠去领域当建筑工，每小时增加「力量」点建造值，"
+                 "直到「惠惠收工 #编号」"]
+        if self.db.domain_get(gid) is None:
+            lines.append("本群的惠惠领域还没开工，先发送「惠惠共建」吧。")
+            return msg("\n".join(lines))
+        slots = int(self.domain_bonus(gid, "builder_slots"))
+        mine = self.db.list_user(gid, uid, limit=0, status="build")
+        if slots <= 0:
+            lines.append(self._builder_slots_hint())
+        else:
+            lines.append(f"建筑工名额：{len(mine)}/{slots}")
+        if mine:
+            lines.append("工地上：" + "  ".join(
+                f"#{m['id']} {m['result'].variant}（每小时 +{self.builder_rate(m['result']):g}）" for m in mine))
+        idle = sorted(self.db.list_user(gid, uid, limit=0, status="idle"),
+                      key=lambda m: (-self.builder_rate(m["result"]), m["id"]))[:3]
+        if idle:
+            lines.append("最能干的空闲惠惠：" + "  ".join(
+                f"#{m['id']} {m['result'].variant}（力量 {m['result'].stats.get('力量', 0)}）" for m in idle))
+        return msg("\n".join(lines))
+
+    def assign_builder(self, gid: str, uid: str, draw_id: int) -> Reply:
+        if not self.domain_on():
+            return msg("惠惠共建没有开启。")
+        if self.db.domain_get(gid) is None:
+            return msg("本群的惠惠领域还没开工，先发送「惠惠共建」打下地基吧。")
+        row = self.db.get_megumi(gid, draw_id)
+        if row is not None and row["user_id"] == uid and row["status"] == "build":
+            return msg(f"#{draw_id} {row['result'].variant} 已经在工地上了。")
+        row, err = self._own_idle(gid, uid, draw_id, "去当建筑工")
+        if err:
+            return err
+        finished = self.settle_domain(gid)
+        news = self.domain_news(gid, finished)
+        if self._current(self.builds(), self.db.domain_done(gid)) is None:
+            return msg("\n".join(news + ["惠惠领域已经全部建成，不需要建筑工了。"]))
+        slots = int(self.domain_bonus(gid, "builder_slots"))
+        if slots <= 0:
+            return msg("\n".join(news + [self._builder_slots_hint()]))
+        mine = self.db.list_user(gid, uid, limit=0, status="build")
+        if len(mine) >= slots:
+            return msg("\n".join(news + [f"你的建筑工名额已满（{len(mine)}/{slots}），"
+                                         f"先发送「惠惠收工 #编号」换人。"]))
+        r: DrawResult = row["result"]
+        self.db.update_megumi(draw_id, status="build", build_since=int(self.now().timestamp()), build_points=0)
+        v = self.t.find(r.variant)
+        bonus = f"（{v.name} +{self.dcfg('builder_bonus', 50)}%）" if v is not None and v.builder else ""
+        text = (f"#{draw_id} {r.variant} 扛起工具去惠惠领域当建筑工了！力量 {r.stats.get('力量', 0)}，"
+                f"每小时 +{self.builder_rate(r):g} 建造值{bonus}。\n"
+                f"建筑工 {len(mine) + 1}/{slots} · 想叫她回来就发送「惠惠收工 #{draw_id}」")
+        line = self._progress_line(gid)
+        if line:
+            text += f"\n正在建造{line}"
+        return msg("\n".join(news + [text]))
+
+    def recall_usage(self, gid: str, uid: str) -> Reply:
+        mine = self.db.list_user(gid, uid, limit=0, status="build")
+        if not mine:
+            return msg("用法：惠惠收工 #编号。你现在没有在工地上的惠惠。")
+        return msg("用法：惠惠收工 #编号\n工地上：" + "  ".join(f"#{m['id']} {m['result'].variant}" for m in mine))
+
+    def recall_builder(self, gid: str, uid: str, draw_id: int) -> Reply:
+        row = self.db.get_megumi(gid, draw_id)
+        if row is None or row["user_id"] != uid:
+            return msg(f"你在本群没有编号 #{draw_id} 的惠惠。")
+        if row["status"] != "build":
+            return msg(f"#{draw_id} {row['result'].variant} 没有在工地上。")
+        news = self.domain_news(gid, self.settle_domain(gid))
+        row = self.db.get_megumi(gid, draw_id)
+        if row["status"] != "build":  # 刚好全部建成，已经自动收工
+            return msg("\n".join(news))
+        worked = int(self.now().timestamp()) - row["build_since"] if row["build_since"] else 0
+        self.db.update_megumi(draw_id, status="idle", build_since=0, build_points=0)
+        return msg("\n".join(news + [
+            f"#{draw_id} {row['result'].variant} 收工啦！这次干了 {fmt_left(worked)}，"
+            f"贡献了 {int(row['build_points'])} 建造值。"]))
+
+    def domain(self, gid: str, uid: str, name: str) -> Reply:
+        """惠惠领域：建筑进度、全群加成、自己的建筑工和贡献榜。"""
+        if not self.domain_on():
+            return msg("惠惠共建没有开启。")
+        if self.db.domain_get(gid) is None:
+            return msg("本群的惠惠领域还没开工。发送「惠惠共建」，和大家一起打下第一块地基吧！")
+        finished = self.settle_domain(gid)
+        d = self.db.domain_get(gid)
+        builds, done = self.builds(), self.db.domain_done(gid)
+        cur = self._current(builds, done)
+        workers = self.db.builders(gid)
+        rate = round(sum(self.builder_rate(m["result"]) for m in workers), 1)
+        mains = [b for b in builds if b.main and b.key in done]
+        base = max(mains, key=lambda b: b.main, default=None)
+        current = None
+        if cur is not None:
+            left = max(0.0, cur.cost - d["progress"])
+            current = {"title": cur.title, "progress": int(d["progress"]), "cost": cur.cost,
+                       "pct": min(100, int(d["progress"] * 100 / cur.cost)), "effect": self.effect_text(cur),
+                       "eta": fmt_eta(left / rate * 3600) if rate > 0 else ""}
+        bonuses = []
+        for effect in EFFECT_TEXT:
+            val = self.domain_bonus(gid, effect)
+            if val:
+                bonuses.append(EFFECT_TEXT[effect].format(f"{val:g}"))
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        contrib = self.db.domain_contrib(gid)
+        mine = [m for m in workers if m["user_id"] == uid]
+        return Reply("domain", {
+            "owner": name, "base": base.title if base else "", "base_name": base.name if base else "",
+            "done": sum(1 for b in builds if b.key in done), "total": len(builds),
+            "rate": rate, "workers": len(workers), "current": current,
+            "buildings": [{"title": b.title, "effect": self.effect_text(b), "cost": b.cost,
+                           "state": "done" if b.key in done else ("current" if cur and b.key == cur.key else "todo")}
+                          for b in builds],
+            "bonuses": bonuses,
+            "slots": int(self.domain_bonus(gid, "builder_slots")),
+            "mine": [{"id": m["id"], "variant": m["result"].variant, "tier": m["result"].tier,
+                      "rate": self.builder_rate(m["result"])} for m in mine],
+            "cobuilt": p["cobuild_date"] == today,
+            "my_points": int(next((c["points"] for c in contrib if c["user_id"] == uid), 0)),
+            "rows": [{"name": c["name"] or c["user_id"], "points": int(c["points"])} for c in contrib[:5]],
+            "news": self.domain_news(gid, finished),
+        })
+
+    def domain_line(self, gid: str, day: str) -> str:
+        """日报里的领域一行。"""
+        if not self.domain_on() or self.db.domain_get(gid) is None:
+            return ""
+        s = self.db.domain_day(gid, day)
+        done = self.db.domain_done(gid)
+        tz = self.now().tzinfo
+        built = [b.title for b in self.builds()
+                 if b.key in done and datetime.fromtimestamp(done[b.key], tz).date().isoformat() == day]
+        parts = []
+        if s["players"]:
+            parts.append(f"{s['players']} 人出力，建造值 +{int(s['points'])}")
+        if built:
+            parts.append("建成" + "、".join(f"【{t}】" for t in built))
+        line = self._progress_line(gid)
+        parts.append(f"正在建造{line}" if line else "已全部建成")
+        return "惠惠领域：" + "；".join(parts)
+
+    def domain_status(self, gid: str) -> str:
+        """管理员「惠惠管理 状态」里的一行。"""
+        if not self.domain_on():
+            return "惠惠共建：关闭"
+        if self.db.domain_get(gid) is None:
+            return "惠惠共建：开启 · 本群还没开工"
+        builds = self.builds()
+        done = self.db.domain_done(gid)
+        return f"惠惠共建：开启 · 已建成 {sum(1 for b in builds if b.key in done)}/{len(builds)}"
 
     # ---------- 日报 ----------
 
@@ -1003,6 +1393,7 @@ class MegumiService:
             "day": day, "total": len(rows), "players": len(per), "ssr": list(ssr.values()), "maxed": maxed,
             "lucky": lucky if lucky["SSR"] else None, "unlucky": unlucky,
             "today_event": (ev.name if (ev := self.event_region(gid)) else ""),
+            "domain": self.domain_line(gid, day),
         }, at=False)
 
     # ---------- 管理 ----------

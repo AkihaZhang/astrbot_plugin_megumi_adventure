@@ -218,6 +218,103 @@
     "description": "丰收日派遣结晶倍率",
     "default": 2
   },
+  "domain": {
+    "type": "object",
+    "description": "惠惠共建（惠惠领域）",
+    "hint": "全群一起建造惠惠领域：每人每天「惠惠共建」一次，还能派惠惠当建筑工；建成的建筑给全群加成。",
+    "items": {
+      "enable": {
+        "type": "bool",
+        "description": "开启惠惠共建",
+        "hint": "关闭后「惠惠共建 / 惠惠领域 / 惠惠建造」不响应，建筑加成不生效，建筑工也不再产出；已经在工地上的惠惠仍然可以「惠惠收工」。",
+        "default": true
+      },
+      "cobuild_points": {
+        "type": "int",
+        "description": "每次「惠惠共建」增加的建造值",
+        "hint": "每人每天一次。",
+        "default": 100
+      },
+      "build_per_strength": {
+        "type": "float",
+        "description": "建筑工每点力量每小时产出的建造值",
+        "hint": "例如力量 8 的惠惠当建筑工，每小时 +8 建造值。",
+        "default": 1
+      },
+      "builder_bonus": {
+        "type": "int",
+        "description": "建筑惠惠当建筑工时的建造加成（%）",
+        "default": 50
+      },
+      "cost_base1": {
+        "type": "int",
+        "description": "主基地 LV.1 惠惠营地 需要的建造值",
+        "hint": "建筑按顺序一座接一座建，多出的建造值顺延到下一座。建筑的名字和顺序在插件目录 resources/domain.json 里。",
+        "default": 1000
+      },
+      "value_base1": {
+        "type": "float",
+        "description": "惠惠营地：每人建筑工名额",
+        "default": 1
+      },
+      "cost_base2": {
+        "type": "int",
+        "description": "主基地 LV.2 惠惠庄园 需要的建造值",
+        "hint": "建成时，每位参与过共建的群友各得一只 SSR 建筑惠惠（力量固定 10）；之后第一次共建的群友也能领。",
+        "default": 4000
+      },
+      "cost_workshop": {
+        "type": "int",
+        "description": "惠惠工坊 需要的建造值",
+        "default": 6000
+      },
+      "value_workshop": {
+        "type": "float",
+        "description": "惠惠工坊：派遣冒险结晶加成（%）",
+        "default": 20
+      },
+      "cost_training": {
+        "type": "int",
+        "description": "惠惠训练场 需要的建造值",
+        "default": 6000
+      },
+      "value_training": {
+        "type": "float",
+        "description": "惠惠训练场：派遣冒险成功率加成（%）",
+        "default": 5
+      },
+      "cost_base3": {
+        "type": "int",
+        "description": "主基地 LV.3 惠惠城堡 需要的建造值",
+        "default": 10000
+      },
+      "value_base3": {
+        "type": "float",
+        "description": "惠惠城堡：每人建筑工名额",
+        "default": 2
+      },
+      "cost_wishing": {
+        "type": "int",
+        "description": "惠惠许愿池 需要的建造值",
+        "default": 12000
+      },
+      "value_wishing": {
+        "type": "float",
+        "description": "惠惠许愿池：许愿结晶减免（%）",
+        "default": 20
+      },
+      "cost_shrine": {
+        "type": "int",
+        "description": "惠惠神社 需要的建造值",
+        "default": 20000
+      },
+      "value_shrine": {
+        "type": "float",
+        "description": "惠惠神社：每人每日抽卡次数 +",
+        "default": 1
+      }
+    }
+  },
   "daily_report": {
     "type": "bool",
     "description": "每天自动发送昨日日报",

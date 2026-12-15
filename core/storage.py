@@ -87,6 +87,28 @@ CREATE TABLE IF NOT EXISTS group_info (
     umo              TEXT NOT NULL DEFAULT '',
     last_report_date TEXT NOT NULL DEFAULT ''
 );
+
+-- 2.1：惠惠领域（惠惠共建）。progress 是正在建的那座建筑已有的建造值
+CREATE TABLE IF NOT EXISTS domain (
+    group_id    TEXT PRIMARY KEY,
+    progress    REAL NOT NULL DEFAULT 0,
+    last_settle INTEGER NOT NULL DEFAULT 0,
+    started_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS domain_done (
+    group_id TEXT NOT NULL,
+    key      TEXT NOT NULL,
+    done_at  INTEGER NOT NULL,
+    PRIMARY KEY (group_id, key)
+);
+-- 每人每天贡献的建造值（共建 + 建筑工产出）
+CREATE TABLE IF NOT EXISTS domain_log (
+    group_id TEXT NOT NULL,
+    day      TEXT NOT NULL,
+    user_id  TEXT NOT NULL,
+    points   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (group_id, day, user_id)
+);
 """
 
 # 1.1 新增的字段：(表, 列, 定义)
@@ -123,6 +145,9 @@ NEW_COLUMNS = [
     ("megumi", "dispatch_event", "INTEGER NOT NULL DEFAULT 0"),  # 1.6：在丰收日出发的派遣
     ("megumi", "tier", "TEXT NOT NULL DEFAULT ''"),  # 2.0：稀有度 R/SR/SSR/UR
     ("megumi", "tier_rank", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "build_since", "INTEGER NOT NULL DEFAULT 0"),  # 2.1：开始当建筑工的时间（status='build'）
+    ("megumi", "build_points", "REAL NOT NULL DEFAULT 0"),    # 2.1：这次上工累计的建造值
+    ("player", "cobuild_date", "TEXT NOT NULL DEFAULT ''"),   # 2.1：最近一次惠惠共建的日期
 ]
 
 PLAYER_DEFAULTS = {
@@ -132,10 +157,12 @@ PLAYER_DEFAULTS = {
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
     "dispatch_success": 0, "fest_pity": 0, "fest_key": "",
     "task_date": "", "task_draw": 0, "task_dispatch": 0, "task_duel": 0, "task_done": "",
+    "cobuild_date": "",
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
-                 "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank"}
+                 "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank",
+                 "build_since", "build_points"}
 
 
 class Storage:
@@ -273,6 +300,7 @@ class Storage:
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
+            "build_since": r["build_since"], "build_points": r["build_points"],
             "result": result,
         }
 
@@ -437,18 +465,22 @@ class Storage:
 
     # ---------- 排行与日报 ----------
 
-    def ranking(self, gid: str, limit: int = 10) -> list[dict]:
-        """本群排行：持有的 SSR 以上种类数优先，其次图鉴种类数，再次强化满级的数量。"""
+    def ranking(self, gid: str, limit: int = 10, exclude: list[str] | tuple = ()) -> list[dict]:
+        """本群排行：持有的 SSR 以上种类数优先，其次图鉴种类数，再次强化满级的数量。
+        exclude 里的变体（惠惠领域人人都送的建筑惠惠）不计入。"""
+        ex = list(exclude) or [""]
+        marks = ",".join("?" * len(ex))
         with self._lock:
             rows = self._conn.execute(
                 "SELECT h.user_id, COALESCE(p.name, '') AS name, COALESCE(p.title, '') AS title,"
                 " COUNT(DISTINCT CASE WHEN h.tier_rank>=2 THEN h.variant END) AS ssr,"
-                " (SELECT COUNT(*) FROM dex d WHERE d.group_id=h.group_id AND d.user_id=h.user_id) AS kinds,"
+                " (SELECT COUNT(*) FROM dex d WHERE d.group_id=h.group_id AND d.user_id=h.user_id"
+                f"  AND d.variant NOT IN ({marks})) AS kinds,"
                 " SUM(h.rarity='SSS') AS maxed, COUNT(*) AS total"
                 " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.user_id"
-                " WHERE h.group_id=? GROUP BY h.user_id"
+                f" WHERE h.group_id=? AND h.variant NOT IN ({marks}) GROUP BY h.user_id"
                 " ORDER BY ssr DESC, kinds DESC, maxed DESC, total DESC LIMIT ?",
-                (gid, limit),
+                (*ex, gid, *ex, limit),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -508,9 +540,86 @@ class Storage:
             out = self._conn.execute(
                 "SELECT COUNT(*) FROM megumi WHERE group_id=? AND status='dispatch'", (gid,)
             ).fetchone()[0]
+            building = self._conn.execute(
+                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND status='build'", (gid,)
+            ).fetchone()[0]
         by_tier = {r["tier"]: r["n"] for r in draws}
         return {"players": players["n"], "crystals": players["c"], "held": sum(by_tier.values()),
-                "by_tier": by_tier, "maxed": maxed, "dispatching": out}
+                "by_tier": by_tier, "maxed": maxed, "dispatching": out, "building": building}
+
+    # ---------- 惠惠领域 ----------
+
+    def domain_get(self, gid: str) -> dict | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM domain WHERE group_id=?", (gid,)).fetchone()
+        return dict(r) if r else None
+
+    def domain_start(self, gid: str, now_ts: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO domain (group_id, progress, last_settle, started_at) VALUES (?, 0, ?, ?)",
+                (gid, now_ts, now_ts),
+            )
+
+    def domain_set(self, gid: str, progress: float, last_settle: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE domain SET progress=?, last_settle=? WHERE group_id=?",
+                               (progress, last_settle, gid))
+
+    def domain_done(self, gid: str) -> dict[str, int]:
+        """已建成的建筑：{key: 建成时间}。"""
+        with self._lock:
+            rows = self._conn.execute("SELECT key, done_at FROM domain_done WHERE group_id=?", (gid,)).fetchall()
+        return {r["key"]: r["done_at"] for r in rows}
+
+    def domain_mark_done(self, gid: str, key: str, now_ts: int) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("INSERT OR IGNORE INTO domain_done (group_id, key, done_at) VALUES (?, ?, ?)",
+                               (gid, key, now_ts))
+
+    def domain_add(self, gid: str, day: str, uid: str, points: float) -> None:
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO domain_log (group_id, day, user_id, points) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(group_id, day, user_id) DO UPDATE SET points=points+excluded.points",
+                (gid, day, uid, points),
+            )
+
+    def domain_contrib(self, gid: str, limit: int = 0) -> list[dict]:
+        """累计贡献（共建 + 建筑工产出），从高到低：user_id, name, points。"""
+        sql = ("SELECT l.user_id, COALESCE(p.name, '') AS name, SUM(l.points) AS points"
+               " FROM domain_log l LEFT JOIN player p ON p.group_id=l.group_id AND p.user_id=l.user_id"
+               " WHERE l.group_id=? GROUP BY l.user_id HAVING SUM(l.points) > 0 ORDER BY points DESC, l.user_id")
+        args: list = [gid]
+        if limit:
+            sql += " LIMIT ?"
+            args.append(limit)
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(sql, args).fetchall()]
+
+    def domain_day(self, gid: str, day: str) -> dict:
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT COUNT(*) AS players, COALESCE(SUM(points), 0) AS points FROM domain_log"
+                " WHERE group_id=? AND day=? AND points > 0", (gid, day),
+            ).fetchone()
+        return {"players": r["players"], "points": r["points"]}
+
+    def builders(self, gid: str) -> list[dict]:
+        """本群正在领域里当建筑工的惠惠。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM megumi WHERE group_id=? AND status='build' ORDER BY id", (gid,)
+            ).fetchall()
+        return [self._row(r) for r in rows]
+
+    def release_builders(self, gid: str) -> int:
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE megumi SET status='idle', build_since=0, build_points=0 WHERE group_id=? AND status='build'",
+                (gid,),
+            )
+            return cur.rowcount
 
     # ---------- 群信息 ----------
 

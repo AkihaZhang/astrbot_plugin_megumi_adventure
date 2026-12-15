@@ -1,0 +1,12 @@
+{
+  "_说明": "惠惠领域（惠惠共建）。builds 按顺序一座接一座建，多出的建造值顺延到下一座。key 不要改（数据库按 key 记录哪些已经建成），新建筑可以追加在末尾。main 是主基地等级（普通建筑不写）。cost 和数值型 value 是默认值，以 WebUI 插件配置「各建筑需要的建造值」「建筑加成数值」为准。effect：builder_slots 每人建筑工名额（取已建成里最大的）、gift 每人送一只 value 指定的变体（templates.json 的 rewards）、dispatch_crystal_pct 派遣冒险结晶 +%、dispatch_rate_pct 派遣冒险成功率 +%、wish_discount_pct 许愿结晶 -%、daily_draws 每人每日抽卡 +次。改完重载插件即可。",
+  "builds": [
+    {"key": "base1", "name": "惠惠营地", "main": 1, "cost": 1000, "effect": "builder_slots", "value": 1},
+    {"key": "base2", "name": "惠惠庄园", "main": 2, "cost": 4000, "effect": "gift", "value": "建筑惠惠"},
+    {"key": "workshop", "name": "惠惠工坊", "cost": 6000, "effect": "dispatch_crystal_pct", "value": 20},
+    {"key": "training", "name": "惠惠训练场", "cost": 6000, "effect": "dispatch_rate_pct", "value": 5},
+    {"key": "base3", "name": "惠惠城堡", "main": 3, "cost": 10000, "effect": "builder_slots", "value": 2},
+    {"key": "wishing", "name": "惠惠许愿池", "cost": 12000, "effect": "wish_discount_pct", "value": 20},
+    {"key": "shrine", "name": "惠惠神社", "cost": 20000, "effect": "daily_draws", "value": 1}
+  ]
+}

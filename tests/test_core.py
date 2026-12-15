@@ -32,7 +32,7 @@ ONLY = {t: {k: (1 if k == t else 0) for k in ("R", "SR", "SSR")} for t in ("R", 
 class GachaTest(unittest.TestCase):
     def test_templates(self):
         self.assertEqual(len(T.variants), 29)
-        allv = T.variants + T.all_festival_variants() + T.hidden
+        allv = T.all_variants()
         names = [v.name for v in allv]
         self.assertEqual(len(names), len(set(names)), "变体名重复")
         for v in allv:
@@ -139,7 +139,7 @@ class GachaTest(unittest.TestCase):
 
     def test_bonus_balance(self):
         """加成规则：常驻和节日总和 +2，隐藏款 +4，单项 -2~+3，只能用五维名字。"""
-        for v in T.variants + T.all_festival_variants() + T.hidden:
+        for v in T.all_variants():
             self.assertEqual(sum(v.bonus.values()), 4 if v.hidden else 2, v.name)
             for k, n in v.bonus.items():
                 self.assertIn(k, ("力量", "智力", "体力", "速度", "魅力"), v.name)
@@ -361,7 +361,7 @@ class ServiceTest(unittest.TestCase):
             self.assertTrue(0 < r.x < 786 and 0 < r.y < 743, r.name)
             self.assertIn(r.focus, ("力量", "智力", "体力", "速度", "魅力"))
             self.assertTrue(r.success and r.fail, r.name)
-        for v in T.variants + T.all_festival_variants() + T.hidden:
+        for v in T.all_variants():
             self.assertIsNotNone(T.region(v.region), f"{v.name} 的故乡 {v.region} 不存在")
         self.assertEqual(T.region("惠惠大陆魔法区").key, "magic")
         self.assertEqual(T.region("龙巢").key, "dragon")
@@ -378,7 +378,7 @@ class ServiceTest(unittest.TestCase):
                         self.assertIn("惠惠", line[max(0, m.start() - 6):m.start()], f"{r.name}: {line}")
 
     def _force_dispatch_success(self):
-        self.svc.dispatch_rate = lambda r, region=None: 1.0
+        self.svc.dispatch_rate = lambda r, region=None, bonus=0: 1.0
 
     def test_region_dispatch_and_unlock(self):
         self.cfg.update(daily_limit=0, dispatch_max=5, dispatch_hours=1)
@@ -481,7 +481,7 @@ class ServiceTest(unittest.TestCase):
             mapimg.find_cjk_font = orig
 
     def test_lore_data_complete(self):
-        names = [v.name for v in T.variants + T.all_festival_variants() + T.hidden]
+        names = [v.name for v in T.all_variants()]
         self.assertEqual(set(T.lore), set(names))
         for n in names:
             for f in ("出身", "生活轨迹", "某些记录", "超级惠惠派对"):
@@ -745,6 +745,191 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(migrate_config(cfg, self.db), [])
         self.assertEqual(cfg["daily_limit"], 5)
 
+    # ---------- 惠惠领域 ----------
+
+    def _idle(self, uid="u1", n=3):
+        self.cfg.update(daily_limit=0)
+        for _ in range(n):
+            self.draw(uid)
+        self.cfg.pop("daily_limit")
+        return [m["id"] for m in self.db.list_user("g1", uid, limit=0, status="idle")]
+
+    def test_cobuild_once_a_day_and_overflow(self):
+        self.cfg["domain"] = {"cobuild_points": 700}
+        self.assertIn("还没开工", self.svc.domain("g1", "u1", "甲").data["text"])
+        r = self.svc.cobuild("g1", "u1", "甲").data["text"]
+        self.assertIn("开工了", r)
+        self.assertIn("添了 700", r)
+        self.assertIn("今天已经共建过了", self.svc.cobuild("g1", "u1", "甲").data["text"])
+        r = self.svc.cobuild("g1", "u2", "乙").data["text"]  # 1400：营地（1000）建成，多出的 400 顺延
+        self.assertIn("惠惠营地】建成了", r)
+        self.assertIn("下一座开工：主基地 LV.2 惠惠庄园", r)
+        self.assertEqual(self.db.domain_get("g1")["progress"], 400)
+        self.assertEqual(set(self.db.domain_done("g1")), {"base1"})
+        self.clock.advance(86400)  # 第二天又能共建
+        self.assertIn("添了 700", self.svc.cobuild("g1", "u1", "甲").data["text"])
+        self.assertEqual(self.db.domain_get("g1")["progress"], 1100)
+        self.assertEqual({c["user_id"]: c["points"] for c in self.db.domain_contrib("g1")}, {"u1": 1400, "u2": 700})
+
+    def test_builders(self):
+        self.cfg["domain"] = {"cobuild_points": 1000}
+        a, b = self._idle("u1", 4)[:2]
+        self.assertIn("还没开工", self.svc.assign_builder("g1", "u1", a).data["text"])
+        self.svc.cobuild("g1", "u2", "乙")  # 营地建成：每人 1 个建筑工名额
+        self.assertIn("当建筑工了", self.svc.assign_builder("g1", "u1", a).data["text"])
+        self.assertIn("已经在工地上", self.svc.assign_builder("g1", "u1", a).data["text"])
+        self.assertIn("名额已满（1/1）", self.svc.assign_builder("g1", "u1", b).data["text"])
+        self.assertIn("你在本群没有", self.svc.assign_builder("g1", "u2", a).data["text"])
+        # 当建筑工时不能派遣、分解、赠送、重铸、出战
+        for reply in (self.svc.dispatch("g1", "u1", a), self.svc.decompose("g1", "u1", a, True),
+                      self.svc.gift("g1", "u1", a, "u2"), self.svc.reroll("g1", "u1", a),
+                      self.svc.duel("g1", "u1", "甲", "u2", a)):
+            self.assertIn("当建筑工", reply.data["text"])
+        status = {x["id"]: x["status"] for x in self.svc.collection("g1", "u1", "甲").data["items"]}
+        self.assertEqual(status[a], "惠惠领域 · 建造中")
+        strength = self.db.get_megumi("g1", a)["result"].stats["力量"]
+        before = self.db.domain_get("g1")["progress"]
+        self.clock.advance(2 * 3600)
+        self.assertEqual(self.svc.domain_tick("g1"), "")  # 没有建成，不公告
+        self.assertAlmostEqual(self.db.domain_get("g1")["progress"] - before, strength * 2, places=3)
+        r = self.svc.recall_builder("g1", "u1", a).data["text"]
+        self.assertIn(f"这次干了 2 小时，贡献了 {strength * 2} 建造值", r)
+        self.assertEqual(self.db.get_megumi("g1", a)["status"], "idle")
+        self.assertIn("没有在工地上", self.svc.recall_builder("g1", "u1", a).data["text"])
+        # 收工后不再产出；贡献记在主人名下
+        p = self.db.domain_get("g1")["progress"]
+        self.clock.advance(3600)
+        self.svc.settle_domain("g1")
+        self.assertEqual(self.db.domain_get("g1")["progress"], p)
+        self.assertAlmostEqual({c["user_id"]: c["points"] for c in self.db.domain_contrib("g1")}["u1"], strength * 2)
+        self.assertIn("建筑工名额：0/1", self.svc.builder_usage("g1", "u1").data["text"])
+
+    def test_builder_megumi(self):
+        """庄园建成送建筑惠惠：力量固定 10、建造 +50%，后来的群友共建一次也能领，只领一次。"""
+        self.cfg["domain"] = {"cobuild_points": 5000}  # 营地 1000 + 庄园 4000，一次建成两座
+        self.cfg.update(**self.ONLY_R)
+        self.assertIn("1 位参与过共建的群友各获得一只 SSR 建筑惠惠", self.svc.cobuild("g1", "u1", "甲").data["text"])
+        got = self.db.owned_variant("g1", "u1", "建筑惠惠")
+        self.assertEqual(len(got), 1)
+        r = got[0]["result"]
+        self.assertEqual((r.tier, r.stats["力量"], r.level), ("SSR", 10, "A"))
+        self.assertEqual(self.svc.builder_rate(r), 15)
+        self.assertIn("你领到了一只 SSR 建筑惠惠", self.svc.cobuild("g1", "u2", "乙").data["text"])
+        self.clock.advance(86400)
+        self.assertNotIn("领到", self.svc.cobuild("g1", "u2", "乙").data["text"])
+        self.assertEqual(len(self.db.owned_variant("g1", "u2", "建筑惠惠")), 1)
+        # 不能赠送、分解、许愿；重铸后力量还是 10
+        i = got[0]["id"]
+        self.assertIn("不能转送", self.svc.gift("g1", "u1", i, "u2").data["text"])
+        self.assertIn("不能分解", self.svc.decompose("g1", "u1", i, True).data["text"])
+        self.db.add_crystals("g1", "u1", 1000)
+        self.assertIn("不在卡池", self.svc.wish("g1", "u1", "建筑惠惠").data["text"])
+        self.svc.reroll("g1", "u1", i)
+        self.assertEqual(self.db.get_megumi("g1", i)["result"].stats["力量"], 10)
+        # 档案全部解锁；不算「第一只 SSR」，也不计入排行
+        items = self.svc.archive("g1", "u1", "建筑惠惠").data["items"]
+        self.assertTrue(items and all(x["unlocked"] for x in items))
+        self.draw("u1")
+        self.assertNotIn("first_ssr", self.db.achievements("g1", "u1"))
+        row = {x["user_id"]: x for x in self.svc.ranking("g1").data["rows"]}["u1"]
+        self.assertEqual((row["ssr"], row["kinds"]), (0, 1))
+        self.assertNotIn("建筑惠惠", [v.name for v in self.svc.engine().t.variants])
+
+    def test_domain_bonuses(self):
+        self.cfg["domain"] = {"cobuild_points": 100000}  # 一次建完全部
+        self.assertEqual(self.svc.daily_limit("g1"), 10)
+        self.assertNotIn("惠惠建造", self.svc.cobuild("g1", "u1", "甲").data["text"])  # 全部建成后不再提示派建筑工
+        self.assertEqual(len(self.db.domain_done("g1")), len(T.builds))
+        self.assertEqual(self.svc.daily_limit("g1"), 11)  # 神社 +1
+        self.assertEqual(self.svc.bag("g1", "u2", "乙").data["remaining"], 11)
+        self.assertEqual(self.svc.domain_bonus("g1", "builder_slots"), 2)  # 取最大，不是 1+2
+        ssr = next(v for v in T.variants if v.tier == "SSR")
+        self.db.add_crystals("g1", "u2", 160)
+        self.assertIn("消耗 160 个惠惠结晶", self.svc.wish("g1", "u2", ssr.name).data["text"])  # 许愿池 -20%
+        r = self.svc.engine().build(T.variants[0])
+        self.assertAlmostEqual(self.svc.dispatch_rate(r, T.region("core"), 0.05) - self.svc.dispatch_rate(r, T.region("core")),
+                               0.05)
+        d = self.svc.domain("g1", "u1", "甲").data
+        self.assertIsNone(d["current"])
+        self.assertIn("每人每日抽卡 +1 次", d["bonuses"])
+        self.clock.advance(86400)
+        self.assertIn("全部建成", self.svc.cobuild("g1", "u1", "甲").data["text"])
+        self.cfg["domain"]["enable"] = False  # 关闭后加成失效
+        self.assertEqual(self.svc.daily_limit("g1"), 10)
+        self.assertIn("没有开启", self.svc.cobuild("g1", "u2", "乙").data["text"])
+
+    def test_workshop_crystals(self):
+        """惠惠工坊：派遣冒险结晶 +20%。"""
+        self.cfg.update(daily_limit=0, dispatch_hours=1)
+        self.draw()
+        i = self.db.list_user("g1", "u1", limit=1)[0]["id"]
+        self._force_dispatch_success()
+        gains = []
+        for workshop in (False, True):
+            if workshop:
+                self.db.domain_mark_done("g1", "workshop", 0)
+            self.svc.dispatch("g1", "u1", i)
+            self.clock.advance(3601)
+            self.svc.rng = random.Random(5)
+            gains.append(self.svc.harvest("g1", "u1").data["crystals"])
+        self.assertLessEqual(abs(gains[1] - gains[0] * 1.2), 1)
+
+    def test_domain_completes_and_releases_builders(self):
+        self.cfg["domain"] = {"cobuild_points": 1, **{f"cost_{b.key}": 1 if b.key == "base1" else 10 for b in T.builds}}
+        a, b = self._idle("u1", 2)[:2]
+        self.svc.cobuild("g1", "u1", "甲")  # 营地建成
+        self.svc.assign_builder("g1", "u1", a)
+        self.clock.advance(100 * 3600)
+        news = self.svc.domain_tick("g1")  # 后台结算：庄园……神社都在这次建成
+        self.assertIn("惠惠神社】建成了", news)
+        self.assertIn("全部建成", news)
+        self.assertEqual(len(self.db.domain_done("g1")), len(T.builds))
+        self.assertEqual(self.db.get_megumi("g1", a)["status"], "idle")  # 自动收工
+        self.assertTrue(self.db.owned_variant("g1", "u1", "建筑惠惠"))
+        self.assertIn("不需要建筑工", self.svc.assign_builder("g1", "u1", b).data["text"])
+
+    def test_domain_disabled_pauses(self):
+        self.cfg["domain"] = {"cobuild_points": 1000}
+        a = self._idle("u1", 1)[0]
+        self.svc.cobuild("g1", "u1", "甲")
+        self.svc.assign_builder("g1", "u1", a)
+        self.cfg["domain"]["enable"] = False
+        p = self.db.domain_get("g1")["progress"]
+        self.clock.advance(5 * 3600)
+        self.assertEqual(self.svc.domain_tick("g1"), "")
+        self.assertIn("没有开启", self.svc.domain("g1", "u1", "甲").data["text"])
+        self.assertIn("收工啦", self.svc.recall_builder("g1", "u1", a).data["text"])  # 关了也能叫回来
+        self.assertEqual(self.db.domain_get("g1")["progress"], p)  # 关闭期间不记产出
+        self.cfg["domain"]["enable"] = True
+        self.svc.assign_builder("g1", "u1", a)
+        self.clock.advance(3600)
+        self.svc.settle_domain("g1")
+        self.assertAlmostEqual(self.db.domain_get("g1")["progress"] - p,
+                               self.db.get_megumi("g1", a)["result"].stats["力量"])
+
+    def test_domain_card_and_report(self):
+        self.cfg["domain"] = {"cobuild_points": 1500}
+        a = self._idle("u1", 2)[0]
+        self.svc.cobuild("g1", "u1", "甲")
+        self.svc.assign_builder("g1", "u1", a)
+        self.clock.advance(3600)
+        r = self.svc.domain("g1", "u1", "甲")
+        self.assertEqual(r.kind, "domain")
+        text = render.to_text(r)
+        self.assertIn("✅ 主基地 LV.1 惠惠营地", text)
+        self.assertIn("🔨 主基地 LV.2 惠惠庄园", text)
+        self.assertIn("你的建筑工 1/1", text)
+        tmpl, data = cards.build(r)
+        self.assertIs(tmpl, cards.DOMAIN_TMPL)
+        self.assertEqual(data["kicker"], "本群惠惠领域 · 主基地 LV.1")
+        json.dumps(data, ensure_ascii=False)
+        rep = self.svc.report("g1", self.svc.today())
+        self.assertIn("惠惠领域：1 人出力", rep.data["domain"])
+        self.assertIn("建成【主基地 LV.1 惠惠营地】", rep.data["domain"])
+        self.assertIn("🏗 惠惠领域昨日：", render.to_text(rep))
+        self.assertIn("惠惠领域今日", self.svc.stats("g1").data["text"])
+        self.assertIn("惠惠领域", render.HELP)
+
     def test_unlucky_needs_70_in_a_row(self):
         """默认保底下也能拿到：第 69 抽没有，第 70 抽解锁。"""
         self.cfg.update(daily_limit=0, **self.ONLY_R)
@@ -843,6 +1028,13 @@ class ServiceTest(unittest.TestCase):
             self.cfg.update(rate_a=0, rate_s=0, rate_ss=0, rate_sss=1)
             sss = self.draw()
             replies += [sss, self.svc.detail("g1", sss.data["id"])]
+            # 惠惠领域：建成两座、送了建筑惠惠、有建筑工
+            self.cfg["domain"] = {"cobuild_points": 5000}
+            self.svc.cobuild("g1", "u1", "x")
+            self.svc.assign_builder("g1", "u1", i)
+            self.clock.advance(3600)
+            replies += [self.svc.domain("g1", "u1", "x"),
+                        self.svc.detail("g1", self.db.owned_variant("g1", "u1", "建筑惠惠")[0]["id"])]
             kinds = set()
             for r in replies:
                 if not cards.build(r):
@@ -854,7 +1046,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertEqual(im.width, pilcards.W)
                 self.assertTrue(300 < im.height < 8000, (r.kind, im.height))
                 kinds.add(r.kind)
-            self.assertLessEqual({"draw", "multi", "collection", "dex", "ranking", "detail"}, kinds)
+            self.assertLessEqual({"draw", "multi", "collection", "dex", "ranking", "detail", "domain"}, kinds)
             # 不出图的回复返回 None
             self.assertIsNone(pilcards.render(Reply("help")))
             # 测速能跑完
@@ -873,7 +1065,7 @@ class ServiceTest(unittest.TestCase):
             return o >= 0x1F000 or 0x2300 <= o < 0x2400 or 0x2600 <= o < 0x2800 or 0x2B00 <= o < 0x2C00 \
                 or c in "\ufe0f\u200d"
 
-        static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json")]
+        static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json", "domain.json")]
         static.append((ROOT / "core" / "service.py").read_text(encoding="utf-8"))
         need = {c for t in static for c in t if ord(c) > 0x7F and not is_emoji(c)}
         need |= {c for t in drawn for c in t if not c.isspace()}  # 卡片上实际画出来的字，一个都不能缺

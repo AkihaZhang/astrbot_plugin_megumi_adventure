@@ -304,6 +304,80 @@ MULTI_TMPL = BASE_CSS + """
 """
 
 
+DOMAIN_TMPL = BASE_CSS + """
+<style>
+.bstate { font-size: 0.58rem; font-weight: 800; text-align: center; padding: 0.12rem 0; border-radius: 0.3rem; }
+.s-done { background: #f4c656; color: #1a1220; }
+.s-current { background: rgba(244,198,86,0.22); color: #f4c656; border: 0.04rem solid rgba(244,198,86,0.6); }
+.s-todo { background: rgba(255,255,255,0.06); color: rgba(243,236,244,0.45); }
+.blist .row { grid-template-columns: 3.2rem 1fr auto; }
+.blist .row.todo { opacity: 0.6; }
+.cur b { font-size: 1.05rem; }
+.cur .nums { display: flex; justify-content: space-between; font-size: 0.68rem; margin-top: 0.35rem; }
+.lines div { font-size: 0.7rem; margin: 0.2rem 0; }
+.dr .row { grid-template-columns: 1.6rem 1fr auto; }
+.dr .no { font-weight: 900; color: rgba(243,236,244,0.45); }
+.dr .row.top .no { color: #f4c656; }
+</style>
+<div class="card r-SSR">
+  <div class="head"><div style="flex:1">
+    <div class="kicker">{{ kicker }}</div>
+    <div class="name">{{ name }}</div>
+    <div class="tags">{% for t in tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>
+  </div></div>
+  {% for n in news %}<div class="extra">{{ n }}</div>{% endfor %}
+  {% if current %}<div class="sec cur">
+    <div class="subhead">正在建造</div>
+    <b>{{ current.title }}</b>
+    <div class="progress"><i style="width: {{ current.pct }}%"></i></div>
+    <div class="nums"><span>{{ current.progress }} / {{ current.cost }}（{{ current.pct }}%）</span><span class="muted">{{ eta }}</span></div>
+    <div class="muted">建成后：{{ current.effect }}</div>
+  </div>{% endif %}
+  <div class="sec list blist">
+    {% for b in buildings %}
+    <div class="row {{ b.state }}"><span class="bstate s-{{ b.state }}">{{ state_label[b.state] }}</span>
+      <span>{{ b.title }}</span><span class="muted">{{ b.effect }}</span></div>
+    {% endfor %}
+  </div>
+  <div class="sec lines">
+    {% for l in mine %}<div>{{ l }}</div>{% endfor %}
+  </div>
+  {% if rows %}<div class="sec list dr">
+    <div class="subhead">贡献榜</div>
+    {% for r in rows %}<div class="row {{ 'top' if loop.index <= 3 }}"><span class="no">{{ loop.index }}</span>
+      <span>{{ r.name }}</span><span>{{ r.points }}</span></div>{% endfor %}
+  </div>{% endif %}
+  <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
+</div>
+"""
+
+DOMAIN_STATE = {"done": "已建成", "current": "建造中", "todo": "未开工"}
+
+
+def _domain_data(d: dict) -> dict:
+    """领域卡：把 service 给的数据整理成卡片上的几块文字。"""
+    tags = [f"已建成 {d['done']}/{d['total']}", f"建筑工 {d['workers']} 只", f"每小时 +{d['rate']:g}"]
+    c = d["current"]
+    eta = ""
+    if c:
+        eta = f"按建筑工的速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工"
+    mine = []
+    if d["bonuses"]:
+        mine.append("全群加成：" + " · ".join(d["bonuses"]))
+    if d["slots"]:
+        names = "  ".join(f"#{m['id']} {m['variant']}（每小时 +{m['rate']:g}）" for m in d["mine"]) or "无"
+        mine.append(f"你的建筑工 {len(d['mine'])}/{d['slots']}：{names}")
+    mine.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做'} · 你累计贡献 {d['my_points']}")
+    news = [n.replace("🎉 ", "").replace("🎁 ", "").replace("🏰 ", "") for n in d.get("news") or []]
+    return {
+        "kicker": "本群惠惠领域" + (f" · 主基地 LV.{d['base'].split('LV.')[1].split()[0]}" if "LV." in d["base"] else ""),
+        "name": d["base_name"] or "惠惠领域（施工中）", "tags": tags, "news": news,
+        "current": c, "eta": eta, "buildings": d["buildings"], "state_label": DOMAIN_STATE,
+        "mine": mine, "rows": d["rows"], "owner": d["owner"], "top": "SSR",
+        "foot": "每天「惠惠共建」 · 「惠惠建造 #编号」派建筑工",
+    }
+
+
 def _multi_data(d: dict) -> dict:
     best = d["best"]["result"]
     data = _megumi_data(best)
@@ -394,6 +468,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             if not d["rows"]:
                 return None
             return RANK_TMPL, d
+        case "domain":
+            return DOMAIN_TMPL, _domain_data(d)
         case "map":
             regions = [dict(r, px=round(r["x"] * 100 / MAP_W, 2), py=round(r["y"] * 100 / MAP_H, 2),
                             mult=f"{r['mult']:g}") for r in d["regions"]]

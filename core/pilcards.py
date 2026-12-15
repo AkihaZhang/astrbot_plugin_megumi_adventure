@@ -534,6 +534,94 @@ def rank_card(p: Painter, d: dict) -> int:
     return y + rem(0.8) - M
 
 
+# ---------- 惠惠领域 ----------
+
+STATE_COLOR = {"done": GOLD, "current": GOLD, "todo": mix(TEXT, 0.45)}
+
+
+def domain_card(p: Painter, d: dict) -> int:
+    ac = ACCENT["SSR"]
+    y = header(p, M, ac, d["kicker"], d["name"], d["tags"])
+    y = extras_block(p, y, d["news"])
+    pad_x = rem(1.1)
+    x0, x1 = M + pad_x, W - M - pad_x
+    c = d["current"]
+    if c:
+        y += rem(0.8)
+        p.text(x0, y, "正在建造", rem(0.7), mix(TEXT, 0.6))
+        y += rem(1.05)
+        p.text(x0, y, p.fit(c["title"], rem(1.05), x1 - x0, True), rem(1.05), (255, 255, 255), bold=True)
+        y += rem(1.6)
+        p.rect((x0, y, x1, y + rem(0.45)), rem(0.3), fill=mix((255, 255, 255), 0.08))
+        fill_w = (x1 - x0) * max(0, min(100, c["pct"])) / 100
+        if fill_w > rem(0.5):
+            p.grad_rect((x0, y, x0 + fill_w, y + rem(0.45)), rem(0.3), ac[1], ac[0], "h")
+        y += rem(0.75)
+        fs = rem(0.68)
+        p.text(x0, y, f"{c['progress']} / {c['cost']}（{c['pct']}%）", fs, TEXT)
+        p.text(x1, y, d["eta"], fs, mix(TEXT, 0.5), anchor="ra")
+        y += round(fs * 1.6)
+        for ln in p.wrap(f"建成后：{c['effect']}", fs, x1 - x0):
+            p.text(x0, y, ln, fs, mix(TEXT, 0.5))
+            y += round(fs * 1.5)
+        y += rem(0.6)
+        p.line(y)
+    y += rem(0.5)
+    pw, ph = rem(2.9), rem(1.0)
+    for b in d["buildings"]:
+        h = rem(1.45)
+        cy = y + h / 2
+        state = b["state"]
+        bx, by = x0, cy - ph / 2
+        if state == "done":
+            p.rect((bx, by, bx + pw, by + ph), rem(0.3), fill=GOLD)
+            label_color = DARK_TEXT
+        elif state == "current":
+            p.rect((bx, by, bx + pw, by + ph), rem(0.3), fill=mix(GOLD, 0.22), outline=mix(GOLD, 0.6), width=2)
+            label_color = GOLD
+        else:
+            p.rect((bx, by, bx + pw, by + ph), rem(0.3), fill=mix((255, 255, 255), 0.06))
+            label_color = mix(TEXT, 0.45)
+        p.text(bx + pw / 2, cy, d["state_label"][state], rem(0.58), label_color, bold=True, anchor="mm")
+        name_x = bx + pw + rem(0.5)
+        ew = p.width(b["effect"], rem(0.62))
+        alpha = 1.0 if state != "todo" else 0.55
+        nw = p.text(name_x, cy, p.fit(b["title"], rem(0.78), x1 - name_x - ew - rem(0.6)), rem(0.78),
+                    mix(TEXT, alpha), anchor="lm")
+        effect = p.fit(b["effect"], rem(0.62), x1 - name_x - nw - rem(0.6))
+        p.text(x1, cy, effect, rem(0.62), mix(TEXT, 0.5 * alpha), anchor="rm")
+        y += h
+        p.line(y, x0, x1, mix((255, 255, 255), 0.05))
+    y += rem(0.4)
+    p.line(y)
+    y += rem(0.7)
+    fs = rem(0.7)
+    for ln in d["mine"]:
+        for part in p.wrap(ln, fs, x1 - x0):
+            p.text(x0, y, part, fs, mix(TEXT, 0.85))
+            y += round(fs * 1.55)
+        y += rem(0.15)
+    y += rem(0.45)
+    if d["rows"]:
+        p.line(y)
+        y += rem(0.7)
+        p.text(x0, y, "贡献榜", rem(0.7), mix(TEXT, 0.6))
+        y += rem(1.1)
+        for i, r in enumerate(d["rows"], start=1):
+            h = rem(1.35)
+            cy = y + h / 2
+            p.text(x0, cy, str(i), rem(0.9), GOLD if i <= 3 else mix(TEXT, 0.45), bold=True, anchor="lm")
+            pts = str(r["points"])
+            pw2 = p.width(pts, rem(0.8), True)
+            p.text(x0 + rem(1.6), cy, p.fit(r["name"], rem(0.78), x1 - x0 - rem(2.2) - pw2), rem(0.78), TEXT,
+                   anchor="lm")
+            p.text(x1, cy, pts, rem(0.8), TEXT, bold=True, anchor="rm")
+            y += h
+        y += rem(0.4)
+    y = footer(p, y, d["foot"], d["owner"])
+    return y - M
+
+
 # ---------- 入口 ----------
 
 PAINTERS = {
@@ -542,6 +630,7 @@ PAINTERS = {
     id(cards.COLLECTION_TMPL): collection_card,
     id(cards.DEX_TMPL): dex_card,
     id(cards.RANK_TMPL): rank_card,
+    id(cards.DOMAIN_TMPL): domain_card,
 }
 
 

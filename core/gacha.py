@@ -51,6 +51,9 @@ class Variant:
     hidden: bool = False
     region: str = ""  # 故乡区域名
     tier: str = "R"  # 稀有度
+    fixed: dict[str, int] = field(default_factory=dict)  # 固定不变的属性，例如建筑惠惠力量固定 10
+    builder: bool = False  # 当建筑工时有建造加成
+    reward: bool = False  # 惠惠领域送的：不进卡池，不能许愿、赠送、分解
 
     def __post_init__(self) -> None:
         if self.hidden:
@@ -85,6 +88,21 @@ class Region:
 
 
 @dataclass
+class Build:
+    """惠惠领域里的一座建筑（resources/domain.json）。main 是主基地等级，普通建筑为 0。"""
+    key: str
+    name: str
+    cost: int
+    effect: str  # builder_slots / gift / dispatch_crystal_pct / dispatch_rate_pct / wish_discount_pct / daily_draws
+    value: float | str = 0
+    main: int = 0
+
+    @property
+    def title(self) -> str:
+        return f"主基地 LV.{self.main} {self.name}" if self.main else self.name
+
+
+@dataclass
 class Festival:
     key: str
     name: str
@@ -114,6 +132,8 @@ class Templates:
     dispatch_events: dict[str, dict[str, list[str]]] = field(default_factory=dict)
     regions: list[Region] = field(default_factory=list)
     lore: dict[str, dict[str, str]] = field(default_factory=dict)
+    rewards: list[Variant] = field(default_factory=list)  # 惠惠领域送的变体
+    builds: list[Build] = field(default_factory=list)  # 惠惠领域的建造顺序
 
     @classmethod
     def load(cls, path: str | Path) -> Templates:
@@ -131,6 +151,7 @@ class Templates:
                 )
             )
         hidden = [Variant(**v, hidden=True) for v in data.get("hidden", [])]
+        rewards = [Variant(**v, reward=True) for v in data.get("rewards", [])]
         if not variants:
             raise ValueError("templates.json 里至少要有一个常驻变体")
         lore_path = Path(path).with_name("lore.json")
@@ -138,6 +159,11 @@ class Templates:
         if lore_path.exists():
             raw = json.loads(lore_path.read_text(encoding="utf-8"))
             lore = {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
+        domain_path = Path(path).with_name("domain.json")
+        builds = []
+        if domain_path.exists():
+            raw = json.loads(domain_path.read_text(encoding="utf-8"))
+            builds = [Build(**b) for b in raw.get("builds", [])]
         return cls(
             variants,
             festivals,
@@ -146,11 +172,16 @@ class Templates:
             data.get("dispatch_events") or {},
             [Region(**r) for r in data.get("regions", [])],
             lore,
+            rewards,
+            builds,
         )
 
     def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
         """按强化等级给出档案：只列出写了内容的字段，没达到等级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
         entry = self.lore.get(variant_name) or {}
+        v = self.find(variant_name)
+        if v is not None and v.reward and best_rank is not None:
+            best_rank = len(LEVELS) - 1  # 领域送的惠惠没法强化，档案直接全部解锁
         out = []
         for field_name, need in LORE_FIELDS:
             text = (entry.get(field_name) or "").strip()
@@ -180,10 +211,14 @@ class Templates:
     def find(self, name: str) -> Variant | None:
         """按名字查变体，"龙女" 和 "龙女惠惠" 都能找到。"""
         name = name.strip()
-        for v in self.variants + self.all_festival_variants() + self.hidden:
+        for v in self.all_variants():
             if name in (v.name, short_name(v.name)):
                 return v
         return None
+
+    def all_variants(self) -> list[Variant]:
+        """常驻 + 节日限定 + 隐藏款 + 领域赠送。"""
+        return self.variants + self.all_festival_variants() + self.hidden + self.rewards
 
     def region(self, text: str) -> Region | None:
         for r in self.regions:
@@ -320,9 +355,10 @@ class GachaEngine:
     def roll_stats(self, tier: str, variant: Variant, level: str = "A") -> dict[str, int]:
         lo, hi = STAT_RANGE.get(tier, STAT_RANGE["R"])
         up = LEVEL_RANK[level]
-        # 加成可以是负数（例如剑士智力 -1），结果限制在 1~10
+        # 加成可以是负数（例如剑士智力 -1），结果限制在 1~10；固定属性（建筑惠惠的力量）不随机
         return {
-            name: max(1, min(STAT_MAX, self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0)) + up))
+            name: max(1, min(STAT_MAX, int(variant.fixed[name]) if name in variant.fixed
+                             else self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0)) + up))
             for name in STAT_NAMES
         }
 

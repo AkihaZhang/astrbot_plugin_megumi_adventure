@@ -22,6 +22,8 @@ TEMPLATES_PATH = Path(__file__).parent / "resources" / "templates.json"
 MENTION_RE = re.compile(r"@[^@\n]*?\(\d+\)")
 
 
+DOMAIN_TICK_MINUTES = 5  # 惠惠领域每几分钟结算一次建筑工产出
+
 class MegumiAdventure(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -452,6 +454,51 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, reply)
 
+    # ---------- 惠惠领域（共建） ----------
+
+    @filter.regex(r"^惠惠共建$")
+    async def megumi_cobuild(self, event: AstrMessageEvent):
+        """每天一次，给本群领域正在建的建筑加建造值"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.cobuild, gid, uid, name))
+
+    @filter.regex(r"^惠惠领域$")
+    async def megumi_domain(self, event: AstrMessageEvent):
+        """本群惠惠领域：建筑进度、全群加成、贡献榜"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.domain, gid, uid, name))
+
+    @filter.regex(r"^惠惠建造")
+    async def megumi_build(self, event: AstrMessageEvent):
+        """惠惠建造 #编号：派惠惠去领域当建筑工"""
+        if not (gid := self._gid(event)):
+            return
+        self._touch(event, gid)
+        uid, _ = self._who(event)
+        draw_id = self._num(self._text(event)[4:])
+        if draw_id is None:
+            yield await self._reply(event, await self._call(self.svc.builder_usage, gid, uid))
+            return
+        yield await self._reply(event, await self._call(self.svc.assign_builder, gid, uid, draw_id))
+
+    @filter.regex(r"^惠惠收工")
+    async def megumi_recall(self, event: AstrMessageEvent):
+        """惠惠收工 #编号：叫建筑工回来"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        draw_id = self._num(self._text(event)[4:])
+        if draw_id is None:
+            yield await self._reply(event, await self._call(self.svc.recall_usage, gid, uid))
+            return
+        yield await self._reply(event, await self._call(self.svc.recall_builder, gid, uid, draw_id))
+
     @filter.regex(r"^惠惠帮助$")
     async def megumi_help(self, event: AstrMessageEvent):
         """指令列表"""
@@ -493,7 +540,8 @@ class MegumiAdventure(Star):
             self.config.save_config()
             yield event.plain_result("已关闭本群的惠惠大陆大冒险，数据会保留，重新开启后可以继续。")
         elif action == "状态":
-            limit = int(self._cfg("daily_limit", 10))
+            limit = await self._call(self.svc.daily_limit, gid)
+            domain_line = await self._call(self.svc.domain_status, gid)
             pity = int(self._cfg("pity_threshold", 80))
             yield event.plain_result(
                 f"本群状态：{'已开启' if enabled else '未开启'}\n"
@@ -503,6 +551,7 @@ class MegumiAdventure(Star):
                 f" · 隐藏款 UR {self._cfg('hidden_rate', 0.2)}%\n"
                 f"出图模式：{self._render_label()} · "
                 f"日报：{self._cfg('daily_report_time', '09:00') if self._cfg('daily_report', True) else '关闭'}\n"
+                f"{domain_line}\n"
                 f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"
             )
         elif action in ("发放次数", "发放结晶"):
@@ -547,6 +596,7 @@ class MegumiAdventure(Star):
             return dtime(9, 0)
 
     async def _report_loop(self):
+        ticks = 0
         while True:
             try:
                 await asyncio.sleep(60)
@@ -554,12 +604,30 @@ class MegumiAdventure(Star):
                     await asyncio.to_thread(self._backup_once_a_day)
                 except Exception as e:
                     logger.error(f"[惠惠] 数据库备份出错：{e}")
+                ticks += 1
+                if ticks % DOMAIN_TICK_MINUTES == 0:
+                    try:
+                        await self._settle_domains()
+                    except Exception as e:
+                        logger.error(f"[惠惠] 惠惠领域结算出错：{e}")
                 if self._cfg("daily_report", True):
                     await self._send_reports()
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"[惠惠] 日报发送出错：{e}")
+
+    async def _settle_domains(self):
+        """定时给各群的建筑工记产出；有建筑建成就在群里公告。"""
+        whitelist = set(self._whitelist())
+        for g in await asyncio.to_thread(self.storage.groups):
+            gid = g["group_id"]
+            if gid not in whitelist:
+                continue
+            text = await self._call(self.svc.domain_tick, gid)
+            if text and g["umo"]:
+                await self.context.send_message(g["umo"], MessageChain(chain=[Comp.Plain(text)]))
+                logger.info(f"[惠惠] 群 {gid} 的惠惠领域有建筑建成")
 
     async def _send_reports(self):
         now = self._now()

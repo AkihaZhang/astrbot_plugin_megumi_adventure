@@ -260,6 +260,8 @@ def _bag(d: dict) -> str:
         out.append(f"距保底：{d['pity_left']} 抽（必出 SSR）")
     if d["wish"]:
         out.append(f"心愿：{d['wish']}（下一抽实现）")
+    if d.get("cobuild"):
+        out.append(f"惠惠共建：{d['cobuild']}" + (f" · 建筑工 {d['building']} 只" if d.get("building") else ""))
     return "\n".join(out)
 
 
@@ -283,6 +285,8 @@ def _harvest(d: dict) -> str:
         out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{harvest}{extra}）")
     out.append(LINE)
     out.append(f"共获得 {d['crystals']} 个结晶" + (f"、{d['draws']} 次额外冒险" if d["draws"] else ""))
+    if d.get("domain_note"):
+        out.append(f"🏗 {d['domain_note']}")
     if d["still_out"]:
         out.append(f"还有 {d['still_out']} 只在冒险中")
     for f in d.get("finds") or []:
@@ -338,6 +342,38 @@ def _report(d: dict) -> str:
         out.append(f"🌧 非酋：{u['name']}（{u['n']} 抽没出 SSR）")
     if d.get("today_event"):
         out.append(f"🌾 今日丰收日：【{d['today_event']}】，派遣去那里结晶翻倍")
+    if d.get("domain"):
+        out.append("🏗 " + d["domain"].replace("惠惠领域：", "惠惠领域昨日：", 1))
+    return "\n".join(out)
+
+
+DOMAIN_MARK = {"done": "✅", "current": "🔨", "todo": "🔒"}
+
+
+def _domain(d: dict) -> str:
+    head = f"🏰 本群惠惠领域" + (f" · {d['base']}" if d["base"] else "")
+    out = list(d.get("news") or [])
+    if out:
+        out.append(LINE)
+    out += [head, f"已建成 {d['done']}/{d['total']} · 建筑工 {d['workers']} 只 · 每小时 +{d['rate']:g} 建造值", LINE]
+    c = d["current"]
+    if c:
+        out.append(f"正在建造：{c['title']} {c['progress']}/{c['cost']}（{c['pct']}%）")
+        out.append(f"建成后：{c['effect']}")
+        out.append(f"按建筑工的速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工，全靠大家每天共建")
+        out.append(LINE)
+    for b in d["buildings"]:
+        out.append(f"{DOMAIN_MARK[b['state']]} {b['title']} — {b['effect']}")
+    if d["bonuses"]:
+        out.append(LINE)
+        out.append("全群加成：" + " · ".join(d["bonuses"]))
+    out.append(LINE)
+    if d["slots"]:
+        mine = "  ".join(f"#{m['id']} {m['variant']}（每小时 +{m['rate']:g}）" for m in d["mine"]) or "无"
+        out.append(f"你的建筑工 {len(d['mine'])}/{d['slots']}：{mine}")
+    out.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做（发送「惠惠共建」）'} · 你累计贡献 {d['my_points']}")
+    if d["rows"]:
+        out.append("贡献榜：" + "  ".join(f"{i}. {r['name']} {r['points']}" for i, r in enumerate(d["rows"], 1)))
     return "\n".join(out)
 
 
@@ -383,6 +419,12 @@ HELP = """惠惠大陆大冒险 指令
 惠惠成就 / 惠惠称号 名称
 惠惠日报 — 昨日出货
 ━━━━━━━━━━
+惠惠领域（全群一起建，建成后全群加成）
+惠惠共建 — 每天一次，给正在建的建筑添砖加瓦
+惠惠领域 — 建筑进度、加成和贡献榜
+惠惠建造 #编号 — 派惠惠当建筑工（按力量每小时出力）
+惠惠收工 #编号 — 叫建筑工回来
+━━━━━━━━━━
 管理员：惠惠管理 开启|关闭|状态
 惠惠管理 发放次数|发放结晶 数量 @某人
 惠惠管理 重置次数 @某人 / 删除 #编号
@@ -416,6 +458,8 @@ def to_text(reply: Reply) -> str:
             return _report(d)
         case "map":
             return _map(d)
+        case "domain":
+            return _domain(d)
         case "archive":
             return _archive(d)
         case "multi":
