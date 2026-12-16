@@ -1,0 +1,40 @@
+"""指令参数。只接受完整的输入，解析失败时调用方不得选择默认目标或数量。"""
+
+import re
+
+# OneBot 在纯文本里插入的 @昵称(QQ号) 不是指令参数，接收者只读 At 消息段。
+MENTION = re.compile(r"@[^@\n]*?\(\d+\)")
+_CARD = r"#?\s*(\d{1,19})"
+MAX_ID = 2**63 - 1
+MAX_GRANT = 2**31 - 1
+MAX_MULTI = 10
+MAX_EXCHANGE = 20
+
+
+def _number(match: re.Match | None, maximum: int = MAX_ID) -> int | None:
+    if match:
+        n = int(match[1])
+        if 0 < n <= maximum:
+            return n
+    return None
+
+
+def card_id(text: str) -> int | None:
+    return _number(re.fullmatch(_CARD, text.strip()))
+
+
+def count(text: str, *, default: int | None = None, maximum: int = MAX_ID) -> int | None:
+    text = text.strip()
+    if not text:
+        return default
+    return _number(re.fullmatch(r"(\d{1,19})\s*次?", text), maximum)
+
+
+def decompose(text: str) -> tuple[int | None, bool]:
+    match = re.fullmatch(_CARD + r"\s*(确认)?", text.strip())
+    return _number(match), bool(match and match[2])
+
+
+def dispatch(text: str) -> tuple[int | None, str]:
+    match = re.fullmatch(_CARD + r"\s*([^\d\s#].*)?", text.strip())
+    return _number(match), (match[2] or "") if match else ""

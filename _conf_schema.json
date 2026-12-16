@@ -42,7 +42,7 @@
   "compact_a": {
     "type": "bool",
     "description": "R 级重复抽到只回一行",
-    "hint": "R 约占六成。开启后 R 级惠惠重复抽到（强化或转化结晶）只回一行，第一次抽到仍然出卡片。",
+    "hint": "开启后 R 级惠惠重复抽到（强化或转化结晶）只回一行，第一次抽到仍然出卡片。",
     "default": true
   },
   "daily_limit": {
@@ -72,7 +72,7 @@
   "pity_threshold": {
     "type": "int",
     "description": "保底抽数",
-    "hint": "N 抽内必出一只 SSR，出了 SSR 后重新计数；0 关闭保底。",
+    "hint": "第 N 抽保底 SSR 或 UR，抽到其中任意一种后重新计数。许愿优先兑现，未满足的保底顺延。设为 0 关闭。",
     "default": 80
   },
   "rate_r": {
@@ -112,7 +112,7 @@
   "festival_pity": {
     "type": "int",
     "description": "限定保底抽数",
-    "hint": "活动期内连续 N 抽没出限定，下一抽必出；活动结束清零。0 关闭。",
+    "hint": "当期连续 N−1 抽未出限定，第 N 抽触发。当期没有符合稀有度保底的限定时顺延。活动结束清零，设为 0 关闭。",
     "default": 15
   },
   "exchange_cost": {

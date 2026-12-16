@@ -129,6 +129,11 @@ class Festival:
     end: tuple[int, int]
     variants: list[Variant]
 
+    def period_key(self, today: date) -> str:
+        """活动以开始年份为准，跨年时沿用同一次保底。"""
+        year = today.year - int((today.month, today.day) < self.start)
+        return f"{self.key}-{year}"
+
     def active(self, today: date) -> bool:
         md = (today.month, today.day)
         if self.start <= self.end:
@@ -343,9 +348,12 @@ class GachaEngine:
         self.hidden_rate = min(1.0, max(0.0, float(hidden_rate)))
         self.rng = rng or random.Random()
 
+    def pity_due(self, pity_count: int) -> bool:
+        return self.pity_threshold > 0 and pity_count + 1 >= self.pity_threshold
+
     def roll_tier(self, pity_count: int) -> tuple[str, bool]:
         """pity_count：本次之前已连续多少抽没出 SSR。保底 N 表示 N 抽内必出 SSR。"""
-        if self.pity_threshold and pity_count + 1 >= self.pity_threshold:
+        if self.pity_due(pity_count):
             return "SSR", True
         tier = self.rng.choices(ROLL_TIERS, weights=[self.weights[t] for t in ROLL_TIERS])[0]
         return tier, False
@@ -366,9 +374,11 @@ class GachaEngine:
                 return self.rng.choice(fest)
         return self.rng.choice(self._pool(tier))
 
-    def pick_festival(self, today: date) -> Variant | None:
+    def pick_festival(self, today: date, min_tier: str | None = None) -> Variant | None:
         """限定保底：按稀有度权重选一只当前活动的限定。"""
         fest = self.t.active_festival_variants(today) if self.enable_festival else []
+        if min_tier:
+            fest = [v for v in fest if TIER_RANK[v.tier] >= TIER_RANK[min_tier]]
         if not fest:
             return None
         w = [self.weights.get(v.tier, 1.0) or 1.0 for v in fest]
@@ -429,7 +439,7 @@ class GachaEngine:
         force_festival: bool = False, min_tier: str | None = None,
     ) -> DrawResult:
         """抽一只（新抽到的状态，强化等级 A）。
-        force_festival：限定保底触发，本抽必出当前活动的限定；min_tier：十连保底的最低稀有度。"""
+        优先兑现许愿，再判隐藏款。限定保底兼顾 SSR 和十连最低档，无法兼顾时保留限定计数。"""
         today = today or date.today()
         if wish is not None:
             result = self.build(wish)
@@ -438,8 +448,10 @@ class GachaEngine:
         # 隐藏款：极低概率，稀有度 UR
         if self.t.hidden and self.hidden_rate > 0 and self.rng.random() < self.hidden_rate:
             return self.build(self.rng.choice(self.t.hidden))
-        if force_festival and (fest := self.pick_festival(today)):
-            return self.build(fest)
+        if force_festival:
+            due = self.pity_due(pity_count)
+            if fest := self.pick_festival(today, "SSR" if due else min_tier):
+                return self.build(fest, pity_triggered=due)
         tier, triggered = self.roll_tier(pity_count)
         if min_tier and TIER_RANK[tier] < TIER_RANK[min_tier]:
             tier = min_tier

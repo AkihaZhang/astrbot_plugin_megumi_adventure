@@ -1246,7 +1246,8 @@ class ServiceTest(unittest.TestCase):
                 or c in "\ufe0f\u200d"
 
         static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json", "domain.json")]
-        static.append((ROOT / "core" / "service.py").read_text(encoding="utf-8"))
+        static.extend((ROOT / "core" / name).read_text(encoding="utf-8")
+                      for name in ("service.py", "domain.py", "progress.py", "tavern.py"))
         need = {c for t in static for c in t if ord(c) > 0x7F and not is_emoji(c)}
         need |= {c for t in drawn for c in t if not c.isspace()}  # 卡片上实际画出来的字，一个都不能缺
         for fn in ("NotoSansSC-Subset-Regular.ttf", "NotoSansSC-Subset-Bold.ttf"):

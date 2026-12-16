@@ -1,7 +1,7 @@
 import asyncio
 import base64
-import re
 import shutil
+from contextlib import suppress
 from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
@@ -10,8 +10,9 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .core import cards, notice, render
+from .core import cards, commands, notice, render
 from .core.gacha import Templates
+from .core.jobs import MAX_TRIES, GroupJobs, daily_backup
 from .core.migrate import migrate_config
 from .core.service import MegumiService, Reply
 from .core.storage import Storage
@@ -19,12 +20,8 @@ from .core.storage import Storage
 PLUGIN_NAME = "astrbot_plugin_megumi_adventure"
 PLUGIN_DIR = Path(__file__).parent
 TEMPLATES_PATH = PLUGIN_DIR / "resources" / "templates.json"
-# aiocqhttp 会把 @别人 写成 " @昵称(QQ号) " 混进纯文本，解析参数前先去掉
-MENTION_RE = re.compile(r"@[^@\n]*?\(\d+\)")
-
-
 DOMAIN_TICK_MINUTES = 5  # 惠惠领域每几分钟结算一次建筑工产出
-NOTICE_MAX_TRIES = 10    # 更新公告发不出去（比如机器人刚启动还没连上）时最多重试几分钟
+
 
 class MegumiAdventure(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
@@ -42,6 +39,7 @@ class MegumiAdventure(Star):
         if changed:
             logger.info(f"[惠惠] 已按 templates.json 更新 {changed} 只惠惠的稀有度")
         self._lock = asyncio.Lock()
+        self.jobs = GroupJobs(self.svc, self._call, self._push, logger)
         self._report_task: asyncio.Task | None = None
         self.version = notice.read_version(PLUGIN_DIR / "metadata.yaml")
         self.changelog = notice.load_changelog(PLUGIN_DIR / "CHANGELOG.md")
@@ -49,12 +47,16 @@ class MegumiAdventure(Star):
         self._notice_done = False
 
     async def initialize(self):
-        self._report_task = asyncio.create_task(self._report_loop())
+        if self._report_task is None or self._report_task.done():
+            self._report_task = asyncio.create_task(self._report_loop())
 
     async def terminate(self):
         if self._report_task:
             self._report_task.cancel()
-        self.storage.close()
+            with suppress(asyncio.CancelledError):
+                await self._report_task
+            self._report_task = None
+        await self._call(self.storage.close)
 
     # ---------- 工具 ----------
 
@@ -67,25 +69,17 @@ class MegumiAdventure(Star):
             logger.info(f"[惠惠] 已从旧版插件导入数据：{legacy}")
 
     def _migrate_config(self) -> None:
-        changed = migrate_config(self.config, self.storage)
-        if changed:
-            self.config.save_config()
-            logger.info(f"[惠惠] 配置已更新为新默认值：{'；'.join(changed)}")
+        with self.storage.transaction():
+            changed = migrate_config(self.config, self.storage)
+            if changed:
+                self.config.save_config()
+                logger.info(f"[惠惠] 配置已更新为新默认值：{'；'.join(changed)}")
 
     def _backup_once_a_day(self) -> None:
         keep = int(self._cfg("backup_keep_days", 7))
-        if keep <= 0:
-            return
-        folder = self.data_dir / "backups"
-        target = folder / f"megumi-{self._now().date().isoformat()}.db"
-        if target.exists():
-            return
-        # 顺便清理 60 天以前的抽卡记录（日报、统计只用最近几天）
-        self.storage.prune_draw_log((self._now().date() - timedelta(days=60)).isoformat())
-        self.storage.backup_to(target)
-        for old in sorted(folder.glob("megumi-*.db"))[:-keep]:
-            old.unlink(missing_ok=True)
-        logger.info(f"[惠惠] 已备份数据库：{target.name}")
+        target = daily_backup(self.storage, self.data_dir / "backups", self._now().date(), keep)
+        if target:
+            logger.info(f"[惠惠] 已备份数据库：{target.name}")
 
     def _cfg(self, key: str, default):
         value = self.config.get(key, default)
@@ -125,7 +119,7 @@ class MegumiAdventure(Star):
 
     @staticmethod
     def _text(event: AstrMessageEvent) -> str:
-        return MENTION_RE.sub(" ", event.get_message_str()).strip()
+        return commands.MENTION.sub(" ", event.get_message_str()).strip()
 
     @staticmethod
     def _targets(event: AstrMessageEvent) -> list[str]:
@@ -138,16 +132,11 @@ class MegumiAdventure(Star):
         return out
 
     @staticmethod
-    def _num(text: str) -> int | None:
-        m = re.search(r"#?\s*(\d+)", text)
-        return int(m.group(1)) if m else None
-
-    @staticmethod
     def _who(event: AstrMessageEvent) -> tuple[str, str]:
         uid = str(event.get_sender_id())
         return uid, (event.get_sender_name() or uid)
 
-    async def _call(self, fn, *args) -> Reply:
+    async def _call(self, fn, *args):
         async with self._lock:
             return await asyncio.to_thread(fn, *args)
 
@@ -209,8 +198,8 @@ class MegumiAdventure(Star):
     def _usage(self, event: AstrMessageEvent, text: str):
         return event.chain_result([Comp.At(qq=event.get_sender_id()), Comp.Plain("\n" + text)])
 
-    def _touch(self, event: AstrMessageEvent, gid: str):
-        self.storage.touch_group(gid, event.unified_msg_origin, self.version)
+    async def _touch(self, event: AstrMessageEvent, gid: str):
+        await self._call(self.storage.touch_group, gid, event.unified_msg_origin, self.version)
 
     # ---------- 玩家指令 ----------
 
@@ -219,7 +208,7 @@ class MegumiAdventure(Star):
         """抓一只惠惠"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, name = self._who(event)
         reply = await self._call(self.svc.draw, gid, uid, name)
         if reply.kind == "draw":
@@ -229,21 +218,26 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^(惠惠十连|惠惠大陆大冒险\s*十连)$")
     async def megumi_ten(self, event: AstrMessageEvent):
-        """十连：一次抽 10 只，至少一只 S 以上"""
+        """十连：一次抽 10 只，至少一只 SR 以上"""
         async for r in self._multi_draw(event, 10, True):
             yield r
 
-    @filter.regex(r"^惠惠连抽\s*\d*\s*次?$")
+    @filter.regex(r"^惠惠连抽(?:\s.*|\d+\s*次?|次)?$")
     async def megumi_multi(self, event: AstrMessageEvent):
         """连抽：把剩余次数一次抽完（最多 10 次），也可以指定次数"""
-        n = self._num(self._text(event)[4:]) or 10
+        if not self._gid(event):
+            return
+        n = commands.count(self._text(event)[4:], default=commands.MAX_MULTI, maximum=commands.MAX_MULTI)
+        if n is None:
+            yield self._usage(event, "用法：惠惠连抽 [次数]（1~10）")
+            return
         async for r in self._multi_draw(event, n, False):
             yield r
 
     async def _multi_draw(self, event: AstrMessageEvent, n: int, strict: bool):
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, name = self._who(event)
         reply = await self._call(self.svc.multi, gid, uid, name, n, strict)
         if reply.kind == "multi":
@@ -280,7 +274,7 @@ class MegumiAdventure(Star):
         """查看任意一只惠惠"""
         if not (gid := self._gid(event)):
             return
-        draw_id = self._num(self._text(event)[4:])
+        draw_id = commands.card_id(self._text(event)[4:])
         if draw_id is None:
             yield self._usage(event, "用法：惠惠详情 #编号（编号在「我的惠惠」里看）")
             return
@@ -306,13 +300,16 @@ class MegumiAdventure(Star):
         uid, name = self._who(event)
         yield await self._reply(event, await self._call(self.svc.bag, gid, uid, name))
 
-    @filter.regex(r"^惠惠兑换\s*\d*\s*次?$")
+    @filter.regex(r"^惠惠兑换(?:\s.*|\d+\s*次?|次)?$")
     async def megumi_exchange(self, event: AstrMessageEvent):
         """用结晶兑换额外冒险次数"""
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        n = self._num(self._text(event)[4:]) or 1
+        n = commands.count(self._text(event)[4:], default=1, maximum=commands.MAX_EXCHANGE)
+        if n is None:
+            yield self._usage(event, "用法：惠惠兑换 [次数]（1~20）")
+            return
         yield await self._reply(event, await self._call(self.svc.exchange, gid, uid, n))
 
     @filter.regex(r"^惠惠许愿")
@@ -332,7 +329,7 @@ class MegumiAdventure(Star):
         """重新随机属性"""
         if not (gid := self._gid(event)):
             return
-        draw_id = self._num(self._text(event)[4:])
+        draw_id = commands.card_id(self._text(event)[4:])
         if draw_id is None:
             yield self._usage(event, "用法：惠惠重铸 #编号（编号在「我的惠惠」里看）")
             return
@@ -344,13 +341,12 @@ class MegumiAdventure(Star):
         """分解成结晶"""
         if not (gid := self._gid(event)):
             return
-        text = self._text(event)[4:]
-        draw_id = self._num(text)
+        draw_id, confirmed = commands.decompose(self._text(event)[4:])
         if draw_id is None:
-            yield self._usage(event, "用法：惠惠分解 #编号（SS 以上要加「确认」）")
+            yield self._usage(event, "用法：惠惠分解 #编号（SSR 及以上或强化到 SS 及以上，末尾加「确认」）")
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.decompose, gid, uid, draw_id, "确认" in text))
+        yield await self._reply(event, await self._call(self.svc.decompose, gid, uid, draw_id, confirmed))
 
     @filter.regex(r"^惠惠派遣")
     async def megumi_dispatch(self, event: AstrMessageEvent):
@@ -358,12 +354,12 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        m = re.match(r"#?\s*(\d+)\s*(.*)$", self._text(event)[4:].strip())
-        if not m:
+        draw_id, region = commands.dispatch(self._text(event)[4:])
+        if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.dispatch_usage, gid, uid))
             return
         yield await self._reply(event, await self._call(
-            self.svc.dispatch, gid, uid, int(m.group(1)), m.group(2).strip()))
+            self.svc.dispatch, gid, uid, draw_id, region))
 
     @filter.regex(r"^惠惠地图$")
     async def megumi_map(self, event: AstrMessageEvent):
@@ -403,11 +399,12 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         targets = self._targets(event)
-        if not targets:
+        text = self._text(event)[4:].strip()
+        my_id = commands.card_id(text)
+        if len(targets) != 1 or (text and my_id is None):
             yield event.plain_result("用法：惠惠对决 @某人，可以加 #编号 指定出战的惠惠")
             return
         uid, name = self._who(event)
-        my_id = self._num(self._text(event)[4:])
         yield await self._reply(event, await self._call(self.svc.duel, gid, uid, name, targets[0], my_id))
 
     @filter.regex(r"^惠惠赠送")
@@ -416,8 +413,8 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         targets = self._targets(event)
-        draw_id = self._num(self._text(event)[4:])
-        if not targets or draw_id is None:
+        draw_id = commands.card_id(self._text(event)[4:])
+        if len(targets) != 1 or draw_id is None:
             yield event.plain_result("用法：惠惠赠送 #编号 @某人")
             return
         uid, _ = self._who(event)
@@ -452,7 +449,7 @@ class MegumiAdventure(Star):
         """昨日出货统计"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         day = (self._now().date() - timedelta(days=1)).isoformat()
         reply = await self._call(self.svc.report, gid, day)
         if reply is None:
@@ -467,7 +464,7 @@ class MegumiAdventure(Star):
         """每天一次，给本群领域正在建的建筑加建造值"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, name = self._who(event)
         yield await self._reply(event, await self._call(self.svc.cobuild, gid, uid, name))
 
@@ -476,7 +473,7 @@ class MegumiAdventure(Star):
         """本群惠惠领域：建筑进度、全群加成、贡献榜"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, name = self._who(event)
         yield await self._reply(event, await self._call(self.svc.domain, gid, uid, name))
 
@@ -485,9 +482,9 @@ class MegumiAdventure(Star):
         """惠惠建造 #编号：派惠惠去领域当建筑工"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, _ = self._who(event)
-        draw_id = self._num(self._text(event)[4:])
+        draw_id = commands.card_id(self._text(event)[4:])
         if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.builder_usage, gid, uid))
             return
@@ -499,7 +496,7 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        draw_id = self._num(self._text(event)[4:])
+        draw_id = commands.card_id(self._text(event)[4:])
         if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.recall_usage, gid, uid))
             return
@@ -512,7 +509,7 @@ class MegumiAdventure(Star):
         """惠惠酒馆：今天来投奔的惠惠，花结晶招募"""
         if not (gid := self._gid(event)):
             return
-        self._touch(event, gid)
+        await self._touch(event, gid)
         uid, name = self._who(event)
         yield await self._reply(event, await self._call(self.svc.tavern, gid, uid, name))
 
@@ -530,7 +527,7 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, name = self._who(event)
-        no = self._num(self._text(event)[4:])
+        no = commands.card_id(self._text(event)[4:])
         yield await self._reply(event, await self._call(self.svc.tavern_recruit, gid, uid, name, no))
 
     @filter.regex(r"^惠惠帮助(\s*\S+)?$")
@@ -564,7 +561,7 @@ class MegumiAdventure(Star):
                 return
             self.config["group_whitelist"] = [*self._whitelist(), gid]
             self.config.save_config()
-            self._touch(event, gid)
+            await self._touch(event, gid)
             yield event.plain_result("已开启！发送「惠惠大陆大冒险」开始抓惠惠，「惠惠帮助」查看指令。")
         elif action == "关闭":
             if not enabled:
@@ -580,7 +577,7 @@ class MegumiAdventure(Star):
             yield event.plain_result(
                 f"本群状态：{'已开启' if enabled else '未开启'}\n"
                 f"每日次数：{limit if limit > 0 else '不限'} · 冷却 {self._cfg('cooldown_seconds', 10)} 秒\n"
-                f"保底：{f'{pity} 抽内必出 SSR' if pity > 0 else '关闭'}\n"
+                f"保底：{f'{pity} 抽内保底 SSR 或 UR' if pity > 0 else '关闭'}\n"
                 f"稀有度权重 R/SR/SSR：{self._cfg('rate_r', 83.5)}/{self._cfg('rate_sr', 15)}/{self._cfg('rate_ssr', 1.5)}"
                 f" · 隐藏款 UR {self._cfg('hidden_rate', 0.2)}%\n"
                 f"出图模式：{self._render_label()} · "
@@ -589,7 +586,7 @@ class MegumiAdventure(Star):
                 f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"
             )
         elif action in ("发放次数", "发放结晶"):
-            n = self._num(" ".join(args[1:]))
+            n = commands.count(" ".join(args[1:]), maximum=commands.MAX_GRANT)
             if not targets or not n:
                 yield event.plain_result(f"用法：惠惠管理 {action} 数量 @某人")
                 return
@@ -616,10 +613,10 @@ class MegumiAdventure(Star):
                 yield event.plain_result(f"更新日志里没有 v{ver}。")
                 return
             if ver == self.version:
-                await asyncio.to_thread(self.storage.set_notice_version, gid, ver)
+                await self._call(self.storage.set_notice_version, gid, ver)
             yield event.plain_result(self._notice_text(ver, self.changelog[ver]))
         elif action == "删除":
-            draw_id = self._num(" ".join(args[1:]))
+            draw_id = commands.card_id(" ".join(args[1:]))
             if draw_id is None:
                 yield event.plain_result("用法：惠惠管理 删除 #编号")
                 return
@@ -629,7 +626,16 @@ class MegumiAdventure(Star):
                 "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 更新公告 [版本号] | 发放次数 N @某人 | 发放结晶 N @某人"
                 " | 重置次数 @某人 | 删除 #编号")
 
-    # ---------- 日报 ----------
+    # ---------- 后台维护 ----------
+
+    async def _push(self, umo: str, reply: Reply) -> bool:
+        chain = MessageChain(chain=await self._render(reply, umo))
+        return await self.context.send_message(umo, chain) is not False
+
+    async def _enabled_groups(self) -> list[dict]:
+        whitelist = set(self._whitelist())
+        return [g for g in await self._call(self.storage.groups) if g["group_id"] in whitelist]
+
 
     def _report_time(self) -> dtime:
         try:
@@ -673,10 +679,9 @@ class MegumiAdventure(Star):
         if not self.version:
             self._notice_done = True
             return
-        whitelist = set(self._whitelist())
         pending = [
-            g for g in await asyncio.to_thread(self.storage.groups)
-            if g["group_id"] in whitelist and g["umo"] and g.get("notice_version") != self.version
+            g for g in await self._enabled_groups()
+            if g["umo"] and g.get("notice_version") != self.version
         ]
         enabled = bool(self._cfg("update_notice", True))
         left = 0
@@ -692,43 +697,20 @@ class MegumiAdventure(Star):
                     ok = False
                 if ok is False:
                     tries = self._notice_tries[gid] = self._notice_tries.get(gid, 0) + 1
-                    if tries < NOTICE_MAX_TRIES:
+                    if tries < MAX_TRIES:
                         left += 1
                         continue
                     logger.warning(f"[惠惠] 群 {gid} 的 v{self.version} 更新公告重试 {tries} 次都没发出去，不再重试")
                 else:
                     logger.info(f"[惠惠] 已向群 {gid} 发送 v{self.version} 更新公告")
             # 关闭公告、版本回退或已经发出，都记成这一版处理过了，以后不再补发
-            await asyncio.to_thread(self.storage.set_notice_version, gid, self.version)
+            await self._call(self.storage.set_notice_version, gid, self.version)
         self._notice_done = left == 0
 
     async def _settle_domains(self):
-        """定时给各群的建筑工记产出；有建筑建成就在群里公告。"""
-        whitelist = set(self._whitelist())
-        for g in await asyncio.to_thread(self.storage.groups):
-            gid = g["group_id"]
-            if gid not in whitelist:
-                continue
-            text = await self._call(self.svc.domain_tick, gid)
-            if text and g["umo"]:
-                await self.context.send_message(g["umo"], MessageChain(chain=[Comp.Plain(text)]))
-                logger.info(f"[惠惠] 群 {gid} 的惠惠领域有建筑建成")
+        await self.jobs.settle(await self._enabled_groups())
 
     async def _send_reports(self):
         now = self._now()
-        if now.time() < self._report_time():
-            return
-        today = now.date().isoformat()
-        yesterday = (now.date() - timedelta(days=1)).isoformat()
-        whitelist = set(self._whitelist())
-        for g in await asyncio.to_thread(self.storage.groups):
-            gid = g["group_id"]
-            if gid not in whitelist or not g["umo"] or g["last_report_date"] == today:
-                continue
-            await asyncio.to_thread(self.storage.set_report_date, gid, today)
-            reply = await self._call(self.svc.report, gid, yesterday)
-            if reply is None:
-                continue
-            chain = MessageChain(chain=await self._render(reply, g["umo"]))
-            await self.context.send_message(g["umo"], chain)
-            logger.info(f"[惠惠] 已向群 {gid} 发送 {yesterday} 日报")
+        if now.time() >= self._report_time():
+            await self.jobs.reports(await self._enabled_groups(), now)
