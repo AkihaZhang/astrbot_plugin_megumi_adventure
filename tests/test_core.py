@@ -1294,6 +1294,22 @@ class MigrationTest(unittest.TestCase):
             Storage(path).close()  # 重复打开不报错
 
 
+class HelpTest(unittest.TestCase):
+    def test_help_index_and_topics(self):
+        index = render.help_text()
+        self.assertLessEqual(len(index.splitlines()), 15, "目录要短")
+        self.assertNotIn("发放结晶", index)  # 管理指令不放在目录里
+        for topic in render.HELP_SECTIONS:
+            self.assertIn(f"惠惠帮助 {topic}", index)
+            self.assertEqual(render.help_text(f" {topic}"), render.HELP_SECTIONS[topic])
+        self.assertIn("惠惠招募", render.help_text("酒馆"))  # 别名
+        self.assertEqual(render.help_text("全部"), render.HELP)
+        self.assertEqual(render.help_text("乱写"), index)
+        # 全部指令都还在完整版里
+        for cmd in ("惠惠档案", "惠惠许愿", "惠惠对决", "惠惠酒馆刷新", "惠惠管理 更新公告"):
+            self.assertIn(cmd, render.HELP)
+
+
 class NoticeTest(unittest.TestCase):
     LOG = notice.load_changelog(ROOT / "CHANGELOG.md")
 

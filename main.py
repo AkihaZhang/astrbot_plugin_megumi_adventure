@@ -516,7 +516,7 @@ class MegumiAdventure(Star):
         uid, name = self._who(event)
         yield await self._reply(event, await self._call(self.svc.tavern, gid, uid, name))
 
-    @filter.regex(r"^惠惠酒馆刷新$")
+    @filter.regex(r"^惠惠酒馆\s*刷新$")
     async def megumi_tavern_refresh(self, event: AstrMessageEvent):
         """惠惠酒馆换一批：先用免费次数，用完后花结晶"""
         if not (gid := self._gid(event)):
@@ -533,12 +533,12 @@ class MegumiAdventure(Star):
         no = self._num(self._text(event)[4:])
         yield await self._reply(event, await self._call(self.svc.tavern_recruit, gid, uid, name, no))
 
-    @filter.regex(r"^惠惠帮助$")
+    @filter.regex(r"^惠惠帮助(\s*\S+)?$")
     async def megumi_help(self, event: AstrMessageEvent):
-        """指令列表"""
+        """指令目录；「惠惠帮助 领域」看某一类的详细指令"""
         if not self._gid(event):
             return
-        yield event.plain_result(render.HELP)
+        yield event.plain_result(render.help_text(self._text(event).removeprefix("惠惠帮助")))
 
     # ---------- 管理指令 ----------
 
