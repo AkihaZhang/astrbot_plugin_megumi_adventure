@@ -10,7 +10,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .core import cards, commands, notice, render
+from .core import cards, commands, maintenance, notice, render
 from .core.gacha import Templates
 from .core.jobs import MAX_TRIES, GroupJobs, daily_backup
 from .core.migrate import migrate_config
@@ -136,9 +136,18 @@ class MegumiAdventure(Star):
         uid = str(event.get_sender_id())
         return uid, (event.get_sender_name() or uid)
 
-    async def _call(self, fn, *args):
+    async def _call(self, fn, *args, **kwargs):
         async with self._lock:
-            return await asyncio.to_thread(fn, *args)
+            return await asyncio.to_thread(fn, *args, **kwargs)
+
+    async def _action(self, event: AstrMessageEvent, fn, *args):
+        """只按平台消息号去重。消息号缺失时，同一人可以连续发送相同文字。"""
+        raw = getattr(getattr(event, "message_obj", None), "message_id", None)
+        mid = str(raw or "").strip()
+        key = None
+        if mid.lower() not in ("", "0", "none", "null"):
+            key = (str(event.unified_msg_origin), str(event.get_self_id()), str(event.get_sender_id()), mid)
+        return await self._call(fn, *args, message_key=key)
 
     async def _render(self, reply: Reply, umo: str | None = None) -> list:
         """Reply → 消息链组件。图片模式下先用首选引擎，失败换另一个，都不行发文字。"""
@@ -210,7 +219,7 @@ class MegumiAdventure(Star):
             return
         await self._touch(event, gid)
         uid, name = self._who(event)
-        reply = await self._call(self.svc.draw, gid, uid, name)
+        reply = await self._action(event, self.svc.draw, gid, uid, name)
         if reply.kind == "draw":
             r = reply.data["result"]
             logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.tier} {r.variant}（{reply.data['outcome']} → {r.level}）")
@@ -239,20 +248,35 @@ class MegumiAdventure(Star):
             return
         await self._touch(event, gid)
         uid, name = self._who(event)
-        reply = await self._call(self.svc.multi, gid, uid, name, n, strict)
+        reply = await self._action(event, self.svc.multi, gid, uid, name, n, strict)
         if reply.kind == "multi":
             c = reply.data["counts"]
             logger.info(f"[惠惠] 群 {gid} 用户 {uid} {reply.data['n']} 连："
                         + " ".join(f"{k}×{v}" for k, v in c.items() if v))
         yield await self._reply(event, reply)
 
-    @filter.regex(r"^我的惠惠$")
+    @filter.regex(r"^我的惠惠(?:\s+.*)?$")
     async def my_megumi(self, event: AstrMessageEvent):
         """查看收藏"""
         if not (gid := self._gid(event)):
             return
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.collection, gid, uid, name))
+        query = self._text(event).removeprefix("我的惠惠").strip()
+        yield await self._reply(event, await self._call(self.svc.collection, gid, uid, name, query))
+
+    @filter.regex(r"^惠惠(?:锁定|解锁|收藏|取消收藏)(?:\s.*|#?\d+)?$")
+    async def megumi_flag(self, event: AstrMessageEvent):
+        """锁定、解锁、收藏或取消收藏一只惠惠。"""
+        if not (gid := self._gid(event)):
+            return
+        text = self._text(event)[2:]
+        action = "取消收藏" if text.startswith("取消收藏") else text[:2]
+        draw_id = commands.card_id(text[len(action):])
+        if draw_id is None:
+            yield self._usage(event, f"用法：惠惠{action} #编号")
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._action(event, self.svc.set_flag, gid, uid, draw_id, action))
 
     @filter.regex(r"^惠惠图鉴$")
     async def megumi_dex(self, event: AstrMessageEvent):
@@ -292,6 +316,18 @@ class MegumiAdventure(Star):
         uid, _ = self._who(event)
         yield await self._reply(event, await self._call(self.svc.archive, gid, uid, name))
 
+    @filter.regex(r"^惠惠流水(?:\s+.*)?$")
+    async def megumi_ledger(self, event: AstrMessageEvent):
+        """查看本人在本群的结晶流水。"""
+        if not (gid := self._gid(event)):
+            return
+        page = commands.count(self._text(event)[4:], default=1, maximum=10**9)
+        if not page or self._targets(event):
+            yield self._usage(event, "用法：惠惠流水 [页码]")
+            return
+        uid, name = self._who(event)
+        yield await self._reply(event, await self._call(self.svc.ledger, gid, uid, name, page))
+
     @filter.regex(r"^惠惠背包$")
     async def megumi_bag(self, event: AstrMessageEvent):
         """结晶、次数、心愿"""
@@ -310,7 +346,7 @@ class MegumiAdventure(Star):
         if n is None:
             yield self._usage(event, "用法：惠惠兑换 [次数]（1~20）")
             return
-        yield await self._reply(event, await self._call(self.svc.exchange, gid, uid, n))
+        yield await self._reply(event, await self._action(event, self.svc.exchange, gid, uid, n))
 
     @filter.regex(r"^惠惠许愿")
     async def megumi_wish(self, event: AstrMessageEvent):
@@ -322,7 +358,7 @@ class MegumiAdventure(Star):
             yield self._usage(event, "用法：惠惠许愿 变体名，例如「惠惠许愿 龙女」（变体名在「惠惠图鉴」里看）")
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.wish, gid, uid, name))
+        yield await self._reply(event, await self._action(event, self.svc.wish, gid, uid, name))
 
     @filter.regex(r"^惠惠重铸")
     async def megumi_reroll(self, event: AstrMessageEvent):
@@ -334,7 +370,7 @@ class MegumiAdventure(Star):
             yield self._usage(event, "用法：惠惠重铸 #编号（编号在「我的惠惠」里看）")
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.reroll, gid, uid, draw_id))
+        yield await self._reply(event, await self._action(event, self.svc.reroll, gid, uid, draw_id))
 
     @filter.regex(r"^惠惠分解")
     async def megumi_decompose(self, event: AstrMessageEvent):
@@ -346,9 +382,24 @@ class MegumiAdventure(Star):
             yield self._usage(event, "用法：惠惠分解 #编号（SSR 及以上或强化到 SS 及以上，末尾加「确认」）")
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.decompose, gid, uid, draw_id, confirmed))
+        yield await self._reply(event, await self._action(event, self.svc.decompose, gid, uid, draw_id, confirmed))
 
-    @filter.regex(r"^惠惠派遣")
+    @filter.regex(r"^惠惠(?:派遣推荐|派遣状态|自动派遣)$")
+    async def megumi_routes(self, event: AstrMessageEvent):
+        """查看派遣推荐、当前进度或自动派遣。"""
+        if not (gid := self._gid(event)):
+            return
+        uid, _ = self._who(event)
+        text = self._text(event)
+        if text == "惠惠派遣状态":
+            reply = await self._call(self.svc.dispatch_status, gid, uid)
+        elif text == "惠惠自动派遣":
+            reply = await self._action(event, self.svc.plan_dispatch, gid, uid, True)
+        else:
+            reply = await self._call(self.svc.plan_dispatch, gid, uid)
+        yield await self._reply(event, reply)
+
+    @filter.regex(r"^惠惠派遣(?!推荐|状态)")
     async def megumi_dispatch(self, event: AstrMessageEvent):
         """派惠惠去冒险：惠惠派遣 #编号 [区域]"""
         if not (gid := self._gid(event)):
@@ -358,8 +409,8 @@ class MegumiAdventure(Star):
         if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.dispatch_usage, gid, uid))
             return
-        yield await self._reply(event, await self._call(
-            self.svc.dispatch, gid, uid, draw_id, region))
+        yield await self._reply(event, await self._action(
+            event, self.svc.dispatch, gid, uid, draw_id, region))
 
     @filter.regex(r"^惠惠地图$")
     async def megumi_map(self, event: AstrMessageEvent):
@@ -385,13 +436,14 @@ class MegumiAdventure(Star):
         reply = Reply("map", reply.data)
         yield event.chain_result([Comp.At(qq=event.get_sender_id()), Comp.Plain("\n" + render.to_text(reply))])
 
-    @filter.regex(r"^惠惠收获$")
+    @filter.regex(r"^惠惠(?:收获|一键收获(?:\s*再派遣)?)$")
     async def megumi_harvest(self, event: AstrMessageEvent):
         """领取冒险奖励"""
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.harvest, gid, uid))
+        again = self._text(event).endswith("再派遣")
+        yield await self._reply(event, await self._action(event, self.svc.harvest, gid, uid, again))
 
     @filter.regex(r"^惠惠对决")
     async def megumi_duel(self, event: AstrMessageEvent):
@@ -405,7 +457,7 @@ class MegumiAdventure(Star):
             yield event.plain_result("用法：惠惠对决 @某人，可以加 #编号 指定出战的惠惠")
             return
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.duel, gid, uid, name, targets[0], my_id))
+        yield await self._reply(event, await self._action(event, self.svc.duel, gid, uid, name, targets[0], my_id))
 
     @filter.regex(r"^惠惠赠送")
     async def megumi_gift(self, event: AstrMessageEvent):
@@ -418,7 +470,7 @@ class MegumiAdventure(Star):
             yield event.plain_result("用法：惠惠赠送 #编号 @某人")
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.gift, gid, uid, draw_id, targets[0]))
+        yield await self._reply(event, await self._action(event, self.svc.gift, gid, uid, draw_id, targets[0]))
 
     @filter.regex(r"^惠惠任务$")
     async def megumi_tasks(self, event: AstrMessageEvent):
@@ -442,7 +494,7 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, _ = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.set_title, gid, uid, self._text(event)[4:]))
+        yield await self._reply(event, await self._action(event, self.svc.set_title, gid, uid, self._text(event)[4:]))
 
     @filter.regex(r"^惠惠日报$")
     async def megumi_report(self, event: AstrMessageEvent):
@@ -466,7 +518,7 @@ class MegumiAdventure(Star):
             return
         await self._touch(event, gid)
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.cobuild, gid, uid, name))
+        yield await self._reply(event, await self._action(event, self.svc.cobuild, gid, uid, name))
 
     @filter.regex(r"^惠惠领域$")
     async def megumi_domain(self, event: AstrMessageEvent):
@@ -475,7 +527,7 @@ class MegumiAdventure(Star):
             return
         await self._touch(event, gid)
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.domain, gid, uid, name))
+        yield await self._reply(event, await self._action(event, self.svc.domain, gid, uid, name))
 
     @filter.regex(r"^惠惠建造")
     async def megumi_build(self, event: AstrMessageEvent):
@@ -488,7 +540,7 @@ class MegumiAdventure(Star):
         if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.builder_usage, gid, uid))
             return
-        yield await self._reply(event, await self._call(self.svc.assign_builder, gid, uid, draw_id))
+        yield await self._reply(event, await self._action(event, self.svc.assign_builder, gid, uid, draw_id))
 
     @filter.regex(r"^惠惠收工")
     async def megumi_recall(self, event: AstrMessageEvent):
@@ -500,7 +552,7 @@ class MegumiAdventure(Star):
         if draw_id is None:
             yield await self._reply(event, await self._call(self.svc.recall_usage, gid, uid))
             return
-        yield await self._reply(event, await self._call(self.svc.recall_builder, gid, uid, draw_id))
+        yield await self._reply(event, await self._action(event, self.svc.recall_builder, gid, uid, draw_id))
 
     # ---------- 惠惠酒馆 ----------
 
@@ -511,7 +563,7 @@ class MegumiAdventure(Star):
             return
         await self._touch(event, gid)
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.tavern, gid, uid, name))
+        yield await self._reply(event, await self._action(event, self.svc.tavern, gid, uid, name))
 
     @filter.regex(r"^惠惠酒馆\s*刷新$")
     async def megumi_tavern_refresh(self, event: AstrMessageEvent):
@@ -519,7 +571,7 @@ class MegumiAdventure(Star):
         if not (gid := self._gid(event)):
             return
         uid, name = self._who(event)
-        yield await self._reply(event, await self._call(self.svc.tavern_refresh, gid, uid, name))
+        yield await self._reply(event, await self._action(event, self.svc.tavern_refresh, gid, uid, name))
 
     @filter.regex(r"^惠惠招募")
     async def megumi_recruit(self, event: AstrMessageEvent):
@@ -528,7 +580,7 @@ class MegumiAdventure(Star):
             return
         uid, name = self._who(event)
         no = commands.card_id(self._text(event)[4:])
-        yield await self._reply(event, await self._call(self.svc.tavern_recruit, gid, uid, name, no))
+        yield await self._reply(event, await self._action(event, self.svc.tavern_recruit, gid, uid, name, no))
 
     @filter.regex(r"^惠惠帮助(\s*\S+)?$")
     async def megumi_help(self, event: AstrMessageEvent):
@@ -541,7 +593,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^惠惠管理(\s+.*)?$")
     async def megumi_admin(self, event: AstrMessageEvent):
-        """惠惠管理 开启|关闭|状态|统计|测速|发放次数|发放结晶|重置次数|删除"""
+        """惠惠管理 开启|关闭|状态|统计|测速|自检|备份|流水|发放次数|发放结晶|重置次数|删除"""
         gid = str(event.get_group_id() or "")
         if not gid:
             return
@@ -585,17 +637,42 @@ class MegumiAdventure(Star):
                 f"{domain_line}\n"
                 f"你的身份：{'AstrBot 管理员' if event.is_admin() else '群主/群管理员'}"
             )
+        elif action in ("自检", "备份"):
+            if not event.is_admin():
+                yield event.plain_result("只有 AstrBot 管理员可以执行全局自检和备份。")
+                return
+            if len(args) != 1 or targets:
+                yield event.plain_result(f"用法：惠惠管理 {action}")
+                return
+            if action == "自检":
+                result = await self._call(maintenance.self_check, self.storage, TEMPLATES_PATH, self._cfg, logger)
+            else:
+                try:
+                    path = await self._call(maintenance.manual_backup, self.storage,
+                                            self.data_dir / "backups", self._now())
+                    result = f"备份完成，已在服务器上校验。文件名为 {path.name}"
+                except Exception as exc:
+                    logger.warning(f"[惠惠] 手动备份失败：{exc}")
+                    result = "备份失败，请检查服务器日志和剩余空间。"
+            yield event.plain_result(result)
+        elif action == "流水":
+            page = commands.count(" ".join(args[1:]), default=1, maximum=10**9)
+            if not page or len(targets) != 1:
+                yield event.plain_result("用法：惠惠管理 流水 [页码] @某人")
+                return
+            yield await self._reply(event, await self._call(self.svc.ledger, gid, targets[0], "", page))
         elif action in ("发放次数", "发放结晶"):
             n = commands.count(" ".join(args[1:]), maximum=commands.MAX_GRANT)
             if not targets or not n:
                 yield event.plain_result(f"用法：惠惠管理 {action} 数量 @某人")
                 return
-            yield await self._reply(event, await self._call(self.svc.grant, gid, targets, action[2:], n))
+            reply = await self._action(event, self.svc.grant, gid, targets, action[2:], n, str(event.get_sender_id()))
+            yield await self._reply(event, reply)
         elif action == "重置次数":
             if not targets:
                 yield event.plain_result("用法：惠惠管理 重置次数 @某人")
                 return
-            yield await self._reply(event, await self._call(self.svc.reset_today, gid, targets))
+            yield await self._reply(event, await self._action(event, self.svc.reset_today, gid, targets))
         elif action == "统计":
             yield await self._reply(event, await self._call(self.svc.stats, gid))
         elif action == "测速":
@@ -620,11 +697,11 @@ class MegumiAdventure(Star):
             if draw_id is None:
                 yield event.plain_result("用法：惠惠管理 删除 #编号")
                 return
-            yield await self._reply(event, await self._call(self.svc.admin_delete, gid, draw_id))
+            yield await self._reply(event, await self._action(event, self.svc.admin_delete, gid, draw_id))
         else:
             yield event.plain_result(
                 "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 更新公告 [版本号] | 发放次数 N @某人 | 发放结晶 N @某人"
-                " | 重置次数 @某人 | 删除 #编号")
+                " | 重置次数 @某人 | 删除 #编号 | 流水 @某人 | 自检 | 备份")
 
     # ---------- 后台维护 ----------
 

@@ -16,10 +16,15 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 from .gacha import LEVEL_RANK, TIER_RANK, DrawResult
 from .schema import initialize_schema
+
+LEDGER_PAGE_SIZE = 10
+MESSAGE_TTL = 7 * 86400
 
 PLAYER_DEFAULTS = {
     "name": "", "pity": 0, "today_count": 0, "last_date": "", "crystals": 0,
@@ -33,13 +38,14 @@ PLAYER_DEFAULTS = {
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
                  "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank",
-                 "build_since", "build_points"}
+                 "build_since", "build_points", "locked", "favorite"}
 
 
 class Storage:
     def __init__(self, db_path: str | Path, tz=None) -> None:
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._tz = tz
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         try:
@@ -104,13 +110,48 @@ class Storage:
                 )
 
     def add_crystals(self, gid: str, uid: str, n: int) -> None:
+        """兼容独立调用。游戏内的变动由 Economy 传入结算时间、原因和操作号。"""
+        self.post_crystals(gid, uid, n, "余额调整", datetime.now(self._tz), uuid4().hex)
+
+    def claim_message(self, key: tuple[str, str, str, str], timestamp: int) -> bool:
+        """只有和业务写入放在同一个外层事务中，消息才算处理成功。"""
         with self.transaction():
-            self._conn.execute(
-                "INSERT OR IGNORE INTO player (group_id, user_id) VALUES (?, ?)", (gid, uid)
+            self._conn.execute("DELETE FROM handled_message WHERE created_at<=?", (timestamp - MESSAGE_TTL,))
+            result = self._conn.execute(
+                "INSERT OR IGNORE INTO handled_message (origin,bot,sender,message_id,created_at) VALUES (?,?,?,?,?)",
+                (*key, timestamp),
             )
+            return result.rowcount == 1
+
+    def post_crystals(self, gid: str, uid: str, delta: int, reason: str, at: datetime,
+                      operation_id: str, actor: str = "") -> None:
+        if not delta:
+            return
+        day = at.date().isoformat()
+        with self.transaction():
+            before = self.get_player(gid, uid, day)["crystals"]
+            after = before + delta
+            if after < 0:
+                raise ValueError("结晶不足")
+            self.update_player(gid, uid, crystals=after)
             self._conn.execute(
-                "UPDATE player SET crystals=crystals+? WHERE group_id=? AND user_id=?", (n, gid, uid)
+                "INSERT INTO crystal_ledger (group_id,user_id,created_at,day,delta,before_balance,"
+                "after_balance,reason,operation_id,actor) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (gid, uid, at.isoformat(timespec="seconds"), day, delta, before, after, reason, operation_id, actor),
             )
+
+    def ledger_page(self, gid: str, uid: str, day: str, page: int) -> dict:
+        with self._lock:
+            income, spent = self._conn.execute(
+                "SELECT COALESCE(SUM(MAX(delta,0)),0), COALESCE(SUM(MAX(-delta,0)),0)"
+                " FROM crystal_ledger WHERE group_id=? AND user_id=? AND day=?", (gid, uid, day)
+            ).fetchone()
+            rows = self._conn.execute(
+                "SELECT * FROM crystal_ledger WHERE group_id=? AND user_id=? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (gid, uid, LEDGER_PAGE_SIZE + 1, (page - 1) * LEDGER_PAGE_SIZE),
+            ).fetchall()
+            return {"balance": self.get_player(gid, uid, day)["crystals"], "income": income, "spent": spent,
+                    "entries": [dict(row) for row in rows[:LEDGER_PAGE_SIZE]], "more": len(rows) > LEDGER_PAGE_SIZE}
 
     def add_bonus_draws(self, gid: str, uid: str, n: int) -> None:
         with self.transaction():
@@ -152,7 +193,7 @@ class Storage:
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
             "build_since": r["build_since"], "build_points": r["build_points"],
-            "result": result,
+            "locked": bool(r["locked"]), "favorite": bool(r["favorite"]), "result": result,
         }
 
     def get_megumi(self, gid: str, draw_id: int) -> dict | None:
@@ -367,10 +408,20 @@ class Storage:
                 (key, value),
             )
 
+    def quick_check(self) -> bool:
+        with self._lock:
+            self._conn.execute("SELECT id,locked,favorite FROM megumi LIMIT 0")
+            self._conn.execute("SELECT crystals FROM player LIMIT 0")
+            self._conn.execute("SELECT operation_id,delta FROM crystal_ledger LIMIT 0")
+            self._conn.execute("SELECT message_id FROM handled_message LIMIT 0")
+            return [r[0] for r in self._conn.execute("PRAGMA quick_check")] == ["ok"]
+
     def backup_to(self, path: str | Path) -> None:
         """用 SQLite 的在线备份，写入过程中也能得到一致的快照。"""
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
+            if self._conn.in_transaction:
+                raise RuntimeError("请在事务结束后备份")
             dst = sqlite3.connect(str(path))
             try:
                 self._conn.backup(dst)

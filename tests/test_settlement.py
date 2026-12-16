@@ -93,3 +93,62 @@ class SettlementTest(unittest.TestCase):
         self.db.update_player("g", "u", fest_key="christmas-2026", fest_pity=14)
         self.now = datetime(2027, 1, 1, 12)
         self.assertTrue(self.svc.draw("g", "u", "玩家").data["fest_forced"])
+
+    def test_preview_matches_auto_dispatch_without_spending_randomness(self):
+        ids = []
+        for v in self.t.variants[:5]:
+            ids.append(self.db.insert_megumi("g", "u", self.svc.engine().build(v), self.svc.today()))
+        self.db.update_megumi(ids[0], status="build")
+        self.db.update_megumi(ids[1], status="dispatch", dispatch_end=1)
+        self.db.update_megumi(ids[2], locked=True)
+        state = self.svc.rng.getstate()
+        preview = self.svc.plan_dispatch("g", "u").data["text"]
+        self.assertIn("成功率", preview)
+        self.assertEqual(self.svc.rng.getstate(), state)
+        self.assertEqual(len(self.db.list_user("g", "u", status="idle")), 3)
+        self.assertEqual(self.db.get_player("g", "u", self.svc.today())["task_dispatch"], 0)
+        self.svc.plan_dispatch("g", "u", True)
+        busy = self.db.list_user("g", "u", status="dispatch")
+        self.assertEqual(len(busy), 2)
+        sent = next(r for r in busy if r["id"] != ids[1])
+        self.assertIn(f"#{sent['id']} ", preview)
+        region = self.t.region(sent["dispatch_region"])
+        self.assertIn(region.name, preview)
+        self.assertEqual(region.unlock, 0)
+        self.assertIn("已满", self.svc.plan_dispatch("g", "u", True).data["text"])
+        status = self.svc.dispatch_status("g", "u").data["text"]
+        self.assertIn("待收获", status)
+        self.assertIn("小时", status)
+        self.assertEqual(self.db.get_player("g", "u", self.svc.today())["task_dispatch"], 1)
+
+    def test_redispatch_only_ready_cards_to_original_region(self):
+        self.cfg.update(dispatch_find_rate=0)
+        for i, end in enumerate([1, int(self.now.timestamp()) + 20]):
+            card = self.svc.engine().build(self.t.variants[i])
+            key = self.db.insert_megumi("g", "u", card, self.svc.today())
+            self.db.update_megumi(key, status="dispatch", dispatch_region="north_gate", dispatch_end=end)
+        self.assertTrue(self.svc.harvest("g", "u", True).data["redispatch"])
+        first, second = [self.db.get_megumi("g", i) for i in (1, 2)]
+        self.assertEqual(first["dispatch_region"], "north_gate")
+        self.assertGreater(first["dispatch_end"], end)
+        self.assertEqual(second["dispatch_end"], end)
+        before = self.db.get_player("g", "u", self.svc.today())
+        self.assertEqual(before["dispatch_done"], 1)
+        self.svc.harvest("g", "u", True)
+        self.assertEqual(self.db.get_player("g", "u", self.svc.today()), before)
+
+    def test_recommendation_accounts_for_chance_rounding_and_event(self):
+        from core.dispatch import recommend
+        from core.gacha import Region
+
+        card = self.svc.engine().build(self.t.find("行商"))
+        rows = [{"result": card, "id": 3}]
+        safe = Region("a", "甲", "速度", 0.9, 1, 0)
+        risky = Region("b", "乙", "力量", 0.4, 1.5, 0)
+        args = rows, [safe, risky], 2, lambda c, r: r.base, 1.2
+        self.assertEqual(recommend(*args, None, 2)[0].region, safe)
+        routes = recommend(*args, risky, 2)
+        self.assertEqual(len(routes), 1)
+        self.assertEqual(routes[0].region, risky)
+        expected = sum(round(n * 1.5 * 1.2 * 2) for n in range(3, 9)) * 0.4 / 6 + 0.6
+        self.assertAlmostEqual(routes[0].expected, expected)

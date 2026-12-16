@@ -26,6 +26,34 @@ CREATE TABLE IF NOT EXISTS player (
     PRIMARY KEY (group_id, user_id)
 );
 
+-- v2.4：每次结算共享一个操作号，旧存档从升级后的第一笔变动开始记录。
+CREATE TABLE IF NOT EXISTS crystal_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    day TEXT NOT NULL,
+    delta INTEGER NOT NULL,
+    before_balance INTEGER NOT NULL,
+    after_balance INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    CHECK (after_balance = before_balance + delta AND after_balance >= 0)
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_owner ON crystal_ledger (group_id, user_id, id);
+CREATE INDEX IF NOT EXISTS idx_ledger_day ON crystal_ledger (group_id, user_id, day);
+
+CREATE TABLE IF NOT EXISTS handled_message (
+    origin TEXT NOT NULL,
+    bot TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (origin, bot, sender, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_handled_time ON handled_message (created_at);
+
 CREATE TABLE IF NOT EXISTS dex (
     group_id TEXT NOT NULL,
     user_id  TEXT NOT NULL,
@@ -97,6 +125,8 @@ CREATE TABLE IF NOT EXISTS domain_log (
 
 # 1.1 新增的字段：(表, 列, 定义)
 NEW_COLUMNS = [
+    ("megumi", "locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "favorite", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "drawer_id", "TEXT NOT NULL DEFAULT ''"),  # 原始抽到的人（赠送后 user_id 会变）
     ("megumi", "draw_date", "TEXT NOT NULL DEFAULT ''"),
     ("megumi", "status", "TEXT NOT NULL DEFAULT 'idle'"),  # idle / dispatch

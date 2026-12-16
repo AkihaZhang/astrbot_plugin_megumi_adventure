@@ -184,17 +184,19 @@ MEGUMI_TMPL = BASE_CSS + """
 COLLECTION_TMPL = BASE_CSS + """
 <div class="card r-{{ top }}">
   <div class="head"><div>
-    <div class="kicker">我的惠惠</div>
+    <div class="kicker">{{ heading }}</div>
     <div class="name">{% if title %}<span class="title">【{{ title }}】</span>{% endif %}{{ owner }}</div>
     <div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div>
   </div></div>
   <div class="sec list">
     {% for it in items %}
     <div class="row"><span class="muted">#{{ it.id }}</span><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
-      <span>{{ it.variant }}<span class="lv">强化 {{ it.level }}</span></span><span class="muted">{{ it.status }}</span></div>
+      <span>{{ it.variant }}<span class="lv">强化 {{ it.level }}</span></span>
+      <span class="muted">{{ it.marks }}</span>
+      {% if it.status %}<span class="muted" style="grid-column:3/-1">{{ it.status }}</span>{% endif %}</div>
     {% endfor %}
   </div>
-  <div class="foot"><span>共 {{ total }} 只{% if total > items|length %}，显示稀有度最高的 {{ items|length }} 只{% endif %}</span><span>惠惠详情 #编号</span></div>
+  <div class="foot"><span>{{ page_info }}</span><span>{{ hint }}</span></div>
 </div>
 """
 
@@ -507,8 +509,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
                 return None
             top = next((t for t in reversed(TIERS) if d["counts"].get(t)), "R")
             counts = [{"r": t, "n": d["counts"].get(t, 0)} for t in reversed(TIERS)]
-            return COLLECTION_TMPL, {"owner": d["owner"], "title": d["title"], "items": d["items"],
-                                     "total": d["total"], "counts": counts, "top": top}
+            return COLLECTION_TMPL, {**d, "counts": counts, "top": top}
         case "dex":
             return DEX_TMPL, d
         case "multi":

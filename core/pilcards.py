@@ -426,7 +426,7 @@ def multi_card(p: Painter, d: dict) -> int:
 def collection_card(p: Painter, d: dict) -> int:
     ac = ACCENT.get(d.get("top", "R"), ACCENT["R"])
     name = (f"【{d['title']}】" if d.get("title") else "") + d["owner"]
-    y = header(p, M, ac, "我的惠惠", name, extra=rem(3.25))
+    y = header(p, M, ac, p.fit(d["heading"], rem(0.72), W - 2 * M - rem(2.2)), name, extra=rem(3.25))
     counts_block(p, y - rem(0.9) - rem(2.95), d["counts"])
     pad_x = rem(1.1)
     y += rem(0.5)
@@ -435,22 +435,23 @@ def collection_card(p: Painter, d: dict) -> int:
         cy = y + h / 2
         p.text(M + pad_x, cy, f"#{it['id']}", rem(0.68), mix(TEXT, 0.5), anchor="lm")
         pill(p, M + pad_x + rem(2.6), cy - rem(0.5), it["tier"])
-        status = it.get("status") or ""
-        sw = p.width(status, rem(0.68))
+        marks = it["marks"]
+        sw = p.width(marks, rem(0.68))
         name_x = M + pad_x + rem(2.6) + rem(2.4) + rem(0.5)
         lv = f"强化 {it['level']}"
         lw = p.width(lv, rem(0.62))
         nw = p.text(name_x, cy, p.fit(it["variant"], rem(0.8), W - M - pad_x - sw - lw - rem(1.0) - name_x),
                     rem(0.8), TEXT, anchor="lm")
         p.text(name_x + nw + rem(0.4), cy, lv, rem(0.62), ACCENT.get(it["tier"], ACCENT["R"])[0], anchor="lm")
-        if status:
-            p.text(W - M - pad_x, cy, status, rem(0.68), mix(TEXT, 0.5), anchor="rm")
+        if marks:
+            p.text(W - M - pad_x, cy, marks, rem(0.68), mix(TEXT, 0.8), anchor="rm")
         y += h
+        if it["status"]:
+            p.text(name_x, y + rem(0.28), it["status"], rem(0.65), mix(TEXT, 0.58), anchor="lm")
+            y += rem(0.94)
         p.line(y, M + pad_x, W - M - pad_x, mix((255, 255, 255), 0.05))
     y += rem(0.5)
-    total = d["total"]
-    left = f"共 {total} 只" + (f"，显示稀有度最高的 {len(d['items'])} 只" if total > len(d["items"]) else "")
-    y = footer(p, y, left, "惠惠详情 #编号")
+    y = footer(p, y, d["page_info"], p.fit(d["hint"], rem(0.66), W * 0.53))
     return y - M
 
 

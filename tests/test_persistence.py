@@ -159,3 +159,91 @@ class PersistenceTest(unittest.TestCase):
             self.assertEqual(self.player(), before)
         self.svc.grant("g", ["u"], "结晶", -1)
         self.assertEqual(self.player(), before)
+
+    def test_ledger_and_message_claim_commit_together(self):
+        self.svc.grant("g", ["u"], "结晶", 30, "admin")
+        key = ("qq:group:g", "bot", "u", "1")
+        self.sql("""CREATE TRIGGER fail_bill BEFORE INSERT ON crystal_ledger
+                  BEGIN SELECT RAISE(ABORT, 'failed ledger'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed ledger"):
+            self.svc.exchange("g", "u", 1, message_key=key)
+        self.assertEqual(self.player()["crystals"], 30)
+        self.assertEqual(self.player()["bonus_draws"], 0)
+        self.sql("DROP TRIGGER fail_bill")
+        self.svc.exchange("g", "u", 1, message_key=key)
+        self.db.close()
+        self.open_db()
+        self.svc.exchange("g", "u", 1, message_key=key)
+        self.assertEqual(self.player()["bonus_draws"], 1)
+        log = self.db.ledger_page("g", "u", self.svc.today(), 1)
+        self.assertEqual((log["income"], log["spent"]), (30, 5))
+        spent, grant = log["entries"]
+        self.assertEqual(grant["actor"], "admin")
+        self.assertEqual((spent["before_balance"], spent["after_balance"]), (30, 25))
+        self.assertNotEqual(grant["operation_id"], spent["operation_id"])
+        self.assertFalse(self.db.ledger_page("g2", "u", self.svc.today(), 1)["entries"])
+        self.now += timedelta(days=1)
+        self.assertIn("今日收入 0", self.svc.ledger("g", "u", "甲").data["text"])
+        self.svc.exchange("g", "u", 1, message_key=("qq:group:g", "bot2", "u", "1"))
+        self.now += timedelta(days=7)
+        self.svc.exchange("g", "u", 1, message_key=key)
+        self.assertEqual(self.player()["crystals"], 15)
+
+    def test_draw_replay_after_failure_and_cooldown(self):
+        key = ("qq:group:g", "bot", "u", "2")
+        self.sql("""CREATE TRIGGER fail_task BEFORE UPDATE OF task_date ON player
+                  BEGIN SELECT RAISE(ABORT, 'failed task'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.svc.multi("g", "u", "甲", 10, True, message_key=key)
+        self.sql("DROP TRIGGER fail_task")
+        self.assertFalse(self.db.ledger_page("g", "u", self.svc.today(), 1)["entries"])
+        self.assertEqual(self.svc.multi("g", "u", "甲", 10, True, message_key=key).kind, "multi")
+        self.assertIn("已处理", self.svc.multi("g", "u", "甲", 10, True, message_key=key).data["text"])
+        log = self.db.ledger_page("g", "u", self.svc.today(), 1)
+        self.assertEqual(log["income"], self.player()["crystals"])
+        self.assertEqual(len({e["operation_id"] for e in log["entries"]}), 1)
+        self.assertIn("任务", " ".join(e["reason"] for e in log["entries"]))
+
+    def test_two_connections_cannot_both_apply_same_message(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        other = Storage(self.path)
+        self.addCleanup(other.close)
+        service = MegumiService(other, self.templates, self.cfg.get, lambda: self.now)
+        self.db.update_player("g", "u", crystals=100)
+        gate = Barrier(2)
+
+        def exchange(svc):
+            gate.wait(timeout=5)
+            return svc.exchange("g", "u", 2, message_key=("group:g", "bot", "u", "123")).data["text"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(exchange, [self.svc, service]))
+        self.assertEqual(sum("已处理" in r for r in replies), 1)
+        self.assertEqual((self.player()["crystals"], self.player()["bonus_draws"]), (90, 2))
+        self.assertEqual(len(self.db.ledger_page("g", "u", self.svc.today(), 1)["entries"]), 1)
+
+    def test_failed_second_route_rolls_back_all_departures_and_tasks(self):
+        for variant in self.templates.variants[:2]:
+            self.db.insert_megumi("g", "u", self.svc.engine().build(variant), self.svc.today())
+        self.sql("""CREATE TRIGGER fail_route BEFORE UPDATE OF status ON megumi
+                  WHEN EXISTS (SELECT 1 FROM megumi WHERE status='dispatch')
+                  BEGIN SELECT RAISE(ABORT, 'failed route'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "failed route"):
+            self.svc.plan_dispatch("g", "u", True)
+        self.assertEqual(len(self.db.list_user("g", "u", status="idle")), 2)
+        self.assertEqual((self.player()["task_dispatch"], self.player()["crystals"]), (0, 0))
+        self.assertFalse(self.db.ledger_page("g", "u", self.svc.today(), 1)["entries"])
+
+    def test_flags_survive_restart_and_upgrades(self):
+        item = self.svc.draw("g", "u", "甲").data
+        i = item["id"]
+        self.svc.set_flag("g", "u", i, "收藏")
+        self.svc.set_flag("g", "u", i, "锁定")
+        self.db.update_player("g", "u", wish=item["result"].variant)
+        self.db.close()
+        self.open_db()
+        self.assertEqual(self.svc.draw("g", "u", "甲").data["outcome"], "enhance")
+        row = self.db.get_megumi("g", i)
+        self.assertTrue(row["locked"] and row["favorite"])

@@ -1,4 +1,5 @@
 """从指令入口校验参数错误时的实际存档和余额。"""
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,11 +23,12 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.svc = self.plugin.svc
         self.db.add_crystals("g", "1", 100)
 
-    async def send(self, handler, text, *targets):
+    async def send(self, handler, text, *targets, message_id=None, admin=True, role="member"):
         event = SimpleNamespace(
             get_group_id=lambda: "g", get_sender_id=lambda: "1", get_sender_name=lambda: "甲",
             get_message_str=lambda: text, get_messages=lambda: [main.Comp.At(qq=t) for t in targets],
-            get_self_id=lambda: "999", is_admin=lambda: True, unified_msg_origin="qq:GroupMessage:g",
+            get_self_id=lambda: "999", is_admin=lambda: admin,
+            message_obj=SimpleNamespace(message_id=message_id, raw_message={"sender": {"role": role}}), unified_msg_origin="qq:GroupMessage:g",
             plain_result=lambda value: value,
             chain_result=lambda chain: "".join(c.text for c in chain if isinstance(c, main.Comp.Plain)),
         )
@@ -40,6 +42,22 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
 
     def player(self, uid="1"):
         return self.db.get_player("g", uid, self.svc.today())
+
+    def test_new_commands_have_one_handler(self):
+        handlers = {name: fn.command_pattern for name, fn in vars(type(self.plugin)).items()
+                    if hasattr(fn, "command_pattern")}
+        cases = {
+            "my_megumi": ["我的惠惠", "我的惠惠 SSR 战力 2"],
+            "megumi_flag": ["惠惠收藏 #1", "惠惠锁定 #1", "惠惠解锁 #1", "惠惠取消收藏 #1"],
+            "megumi_dispatch": ["惠惠派遣", "惠惠派遣 #1 核心区"],
+            "megumi_routes": ["惠惠派遣推荐", "惠惠派遣状态", "惠惠自动派遣"],
+            "megumi_harvest": ["惠惠收获", "惠惠一键收获", "惠惠一键收获 再派遣"],
+            "megumi_ledger": ["惠惠流水", "惠惠流水 2"],
+            "megumi_admin": ["惠惠管理 自检", "惠惠管理 流水 @乙(2)", "惠惠管理 备份"],
+        }
+        for expected, texts in cases.items():
+            for text in texts:
+                self.assertEqual([k for k, p in handlers.items() if re.search(p, text)], [expected], text)
 
     async def test_decompose_requires_exact_confirmation(self):
         i = self.give()
@@ -97,3 +115,74 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.player("2")["crystals"], 0)
         await self.send(self.plugin.megumi_admin, "惠惠管理 发放结晶 3 @乙(2) @丙(3)", "2", "3")
         self.assertEqual([self.player(uid)["crystals"] for uid in ("2", "3")], [3, 3])
+
+    async def test_replay_uses_message_id_not_text(self):
+        self.plugin.config["exchange_daily_max"] = 20
+        for mid in (-7, "-7", "8", "", None, "0"):
+            await self.send(self.plugin.megumi_exchange, "惠惠兑换", message_id=mid)
+        self.assertEqual(self.player()["bonus_draws"], 5)
+        for _ in range(2):
+            await self.send(self.plugin.adventure, "惠惠大陆大冒险", message_id="123")
+            await self.send(self.plugin.megumi_admin, "惠惠管理 发放结晶 7 @乙(2)", "2", message_id=55)
+        self.assertEqual(self.player()["total_draws"], 1)
+        self.assertEqual(self.player("2")["crystals"], 7)
+        query = await self.send(self.plugin.megumi_admin, "惠惠管理 流水 @乙(2)", "2")
+        self.assertIn("管理员发放", query)
+        self.assertNotIn("兑换", query)
+        self.assertIn("兑换", await self.send(self.plugin.megumi_ledger, "惠惠流水"))
+
+    async def test_card_and_route_commands(self):
+        i = self.give()
+        for action in ("收藏", "锁定", "解锁", "取消收藏"):
+            self.assertIn(action, await self.send(self.plugin.megumi_flag, f"惠惠{action} #{i}"))
+        self.assertIn("战力", await self.send(self.plugin.my_megumi, "我的惠惠 SSR 战力"))
+        await self.send(self.plugin.megumi_routes, "惠惠派遣推荐")
+        self.assertEqual(self.db.get_megumi("g", i)["status"], "idle")
+        await self.send(self.plugin.megumi_routes, "惠惠自动派遣", message_id="a")
+        self.assertIn(f"#{i}", await self.send(self.plugin.megumi_routes, "惠惠派遣状态"))
+        self.db.update_megumi(i, dispatch_end=1)
+        result = await self.send(self.plugin.megumi_harvest, "惠惠一键收获 再派遣", message_id="b")
+        self.assertIn("原路线再派遣", result)
+        self.assertEqual(self.db.get_megumi("g", i)["status"], "dispatch")
+
+    async def test_maintenance_requires_bot_admin_and_backup_can_be_read(self):
+        folder = self.plugin.data_dir / "backups" / "manual"
+        for action in ("自检", "备份"):
+            reply = await self.send(self.plugin.megumi_admin, f"惠惠管理 {action}", admin=False, role="owner")
+            self.assertIn("AstrBot 管理员", reply)
+        self.assertFalse(folder.exists())
+        check = await self.send(self.plugin.megumi_admin, "惠惠管理 自检")
+        self.assertIn("数据库正常", check)
+        self.assertIn("资源正常", check)
+        self.assertIn("配置正常", check)
+        self.assertNotIn(str(self.plugin.data_dir), check)
+        self.plugin.config["hidden_rate"] = 110
+        self.plugin.config["dispatch_hours"] = "nan"
+        check = await self.send(self.plugin.megumi_admin, "惠惠管理 自检")
+        self.assertIn("hidden_rate", check)
+        self.assertIn("dispatch_hours", check)
+        self.assertFalse(folder.exists())
+        for _ in range(2):
+            result = await self.send(self.plugin.megumi_admin, "惠惠管理 备份")
+            self.assertIn("备份完成", result)
+            self.assertNotIn(str(self.plugin.data_dir), result)
+        self.assertEqual(len(list(folder.glob("*.db"))), 2)
+        self.db.add_crystals("g", "1", 5)
+        backup = main.Storage(next(folder.glob("*.db")))
+        self.addCleanup(backup.close)
+        self.assertEqual(backup.get_player("g", "1", self.svc.today())["crystals"], 100)
+        self.assertEqual(self.player()["crystals"], 105)
+
+    async def test_ledger_permissions_and_pagination(self):
+        for _ in range(11):
+            self.svc.grant("g", ["2"], "结晶", 1, "1")
+        result = await self.send(self.plugin.megumi_admin, "惠惠管理 流水 @乙(2)", "2", admin=False)
+        self.assertNotIn("管理员发放", result)
+        result = await self.send(self.plugin.megumi_ledger, "惠惠流水 @乙(2)", "2")
+        self.assertNotIn("管理员发放", result)
+        first = await self.send(self.plugin.megumi_admin, "惠惠管理 流水 @乙(2)", "2", admin=False, role="owner")
+        self.assertEqual(first.count("管理员发放"), 10)
+        self.assertIn("今日收入 11", first)
+        last = await self.send(self.plugin.megumi_admin, "惠惠管理 流水 2 @乙(2)", "2")
+        self.assertEqual(last.count("管理员发放"), 1)
+        self.assertIn("0 → 1", last)

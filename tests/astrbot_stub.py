@@ -22,6 +22,13 @@ class At:
         self.qq = qq
 
 
+def record_regex(pattern):
+    def decorate(fn):
+        fn.command_pattern = pattern
+        return fn
+    return decorate
+
+
 def load_main():
     root = Path(__file__).resolve().parents[1]
     astrbot = ModuleType("astrbot")
@@ -30,7 +37,7 @@ def load_main():
     api.AstrBotConfig = dict
     api.logger = logging.getLogger("astrbot.test")
     api.event = SimpleNamespace(AstrMessageEvent=object, MessageChain=SimpleNamespace,
-                                filter=SimpleNamespace(regex=lambda pattern: lambda fn: fn))
+                                filter=SimpleNamespace(regex=record_regex))
     api.star = SimpleNamespace(Context=object, Star=Star, StarTools=SimpleNamespace())
     modules = {
         "astrbot": astrbot, "astrbot.api": api, "astrbot.api.event": api.event,

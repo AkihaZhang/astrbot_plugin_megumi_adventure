@@ -51,3 +51,12 @@ class TavernTest(unittest.TestCase):
         self.assertEqual(self.db.get_player("g", "u", self.svc.today())["crystals"], 500)
         shown = self.svc.tavern("g", "u", "甲").data["items"][0]
         self.assertEqual(self.svc.tavern_recruit("g", "u", "甲", 1).data["result"].variant, shown["variant"])
+
+    def test_free_refresh_does_not_generate_spending(self):
+        for _ in range(3):
+            self.svc.tavern_refresh("g", "u", "甲")
+        self.svc.tavern_recruit("g", "u", "甲", 1)
+        page = self.db.ledger_page("g", "u", self.svc.today(), 1)
+        self.assertEqual([e["reason"].split()[0] for e in page["entries"] if e["delta"] < 0],
+                         ["招募", "酒馆刷新"])
+        self.assertEqual(page["balance"], 500 + page["income"] - page["spent"])

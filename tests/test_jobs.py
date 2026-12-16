@@ -1,6 +1,7 @@
 """以群为单位验证后台发送、备份及插件卸载。"""
 
 import asyncio
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime
@@ -97,3 +98,12 @@ class JobsTest(unittest.IsolatedAsyncioTestCase):
         self.db.log_draw("b", "u", "2026-11-30", self.plugin.svc.engine().build(self.plugin.templates.variants[0]), "new")
         await self.plugin._send_reports()
         self.assertEqual(self.sent, ["c", "b"])
+
+    async def test_corrupt_snapshot_never_replaces_backup(self):
+        def corrupt(path):
+            path.write_bytes(b"incomplete backup" * 4)
+
+        with patch.object(self.db, "backup_to", corrupt):
+            with self.assertRaises(sqlite3.DatabaseError):
+                self.plugin._backup_once_a_day()
+        self.assertFalse(list((self.path / "backups").rglob("*.db")))

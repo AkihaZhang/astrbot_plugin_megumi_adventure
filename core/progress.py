@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .economy import Economy
 from .gacha import TIER_RANK, TOP_BURST_TIER, DrawResult, Templates
 from .storage import Storage
 
@@ -44,7 +45,8 @@ DAILY_TASKS = [
 
 
 class PlayerProgress:
-    def __init__(self, storage: Storage, templates: Templates):
+    def __init__(self, storage: Storage, templates: Templates, economy: Economy):
+        self.economy = economy
         self.db = storage
         self.t = templates
         # 区域收藏家：集齐某个区域全部常驻变体（至少 2 种的区域才算）
@@ -117,7 +119,7 @@ class PlayerProgress:
         unlocked = []
         for a in todo:
             if cond(a.key) and self.db.add_achievement(gid, uid, a.key):
-                self.db.add_crystals(gid, uid, a.reward)
+                self.economy.change(gid, uid, a.reward, f"成就 {a.name}")
                 unlocked.append({"name": a.name, "desc": a.desc, "reward": a.reward})
         return unlocked
 
@@ -140,6 +142,6 @@ class PlayerProgress:
         # 日期和所有任务共用一组进度，跨天时也要写回其余任务的 0。
         progress = {field: p[field] for _, _, _, field in DAILY_TASKS}
         progress[field_name] = value
-        self.db.update_player(gid, uid, task_date=today, **progress, task_done=",".join(sorted(done)),
-                              crystals=p["crystals"] + gain)
+        self.db.update_player(gid, uid, task_date=today, **progress, task_done=",".join(sorted(done)))
+        self.economy.change(gid, uid, gain, f"每日任务 {task[1]}")
         return lines

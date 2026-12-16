@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
+from .maintenance import verified_backup
 from .service import MegumiService, Reply, msg
 from .storage import Storage
 
@@ -18,11 +18,7 @@ def daily_backup(db: Storage, folder: Path, today: date, keep: int) -> Path | No
     target = folder / f"megumi-{today.isoformat()}.db"
     if keep <= 0 or target.exists():
         return None
-    folder.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=folder) as tmp:
-        pending = Path(tmp) / target.name
-        db.backup_to(pending)
-        pending.replace(target)
+    verified_backup(db, target)
     db.prune_draw_log((today - timedelta(days=60)).isoformat())
     for old in sorted(folder.glob("megumi-????-??-??.db"))[:-keep]:
         old.unlink(missing_ok=True)
