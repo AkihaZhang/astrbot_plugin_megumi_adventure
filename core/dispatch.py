@@ -25,16 +25,17 @@ class Route:
 
 
 def recommend(idle: list[dict], regions: list[Region], slots: int,
-              rate: Callable[[DrawResult, Region], float], workshop: float,
-              event: Region | None, event_multiplier: float) -> list[Route]:
+              rate: Callable[..., float], workshop: float,
+              event: Region | None, event_multiplier: float, *, skills=None) -> list[Route]:
     """同一区域允许多只前往，因此每只只需保留一条最佳路线。"""
     routes = []
     for row in idle:
         card = row["result"]
+        skill = skills(row) if skills else None
         choices = []
         for region in regions:
-            chance = rate(card, region)
-            multiplier = region.mult * workshop
+            chance = skill.chance(rate(card, region, skill.bonus)) if skill else rate(card, region)
+            multiplier = region.mult * workshop * (skill.crystals if skill else 1)
             if region == event:
                 multiplier *= event_multiplier
             average = sum(reward(card, base, multiplier) for base in range(3, 9)) / 6

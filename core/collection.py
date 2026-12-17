@@ -20,6 +20,8 @@ def _matches(row: dict, word: str, now: int) -> bool:
         return row[FLAGS[word][0]]
     if word == "空闲":
         return row["status"] == "idle"
+    if word in ("研发", "研发中", "研究中"):
+        return row["status"] == "research"
     if word in ("建造", "建造中"):
         return row["status"] == "build"
     if word in ("派遣", "派遣中", "冒险中", "已归来", "待收获"):
@@ -46,7 +48,7 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
                 raise ValueError("请只填一个正整数页码，例如「我的惠惠 2」。")
             continue
         terms.append(word)
-        if word in (*STAT_NAMES, "战力", "稀有度", "强化", "编号"):
+        if word in (*STAT_NAMES, "战力", "稀有度", "强化", "编号", "羁绊"):
             if sort:
                 raise ValueError("每次请选择一种排序方式。")
             sort = word
@@ -61,6 +63,8 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
             return result.rank
         if sort == "稀有度":
             return result.tier_rank
+        if sort == "羁绊":
+            return row["bond"]
         if sort == "编号":
             return row["id"]
         return result.stats.get(sort, 0) if sort else 0
@@ -77,7 +81,7 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
     items = []
     for row in matches[start:start + PAGE_SIZE]:
         result = row["result"]
-        label = f"{sort} {score(row)}" if sort in (*STAT_NAMES, "战力") else ""
+        label = f"{sort} {score(row)}" if sort in (*STAT_NAMES, "战力", "羁绊") else ""
         items.append({"id": row["id"], "variant": result.variant, "tier": result.tier,
                       "level": result.level, "marks": marks(row, label), "status": status(row, now)})
     hint = "惠惠详情 #编号"

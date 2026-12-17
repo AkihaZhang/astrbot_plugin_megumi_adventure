@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS domain (
     last_settle INTEGER NOT NULL DEFAULT 0,
     started_at  INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS technology (
+    group_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    done_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, key)
+);
 CREATE TABLE IF NOT EXISTS domain_done (
     group_id TEXT NOT NULL,
     key      TEXT NOT NULL,
@@ -123,8 +129,18 @@ CREATE TABLE IF NOT EXISTS domain_log (
 );
 """
 
-# 1.1 新增的字段：(表, 列, 定义)
+# 旧存档需要追加的字段：(表, 列, 定义)
 NEW_COLUMNS = [
+    ("player", "experience", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "bond", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "interact_day", "TEXT NOT NULL DEFAULT ''"),
+    ("megumi", "present_day", "TEXT NOT NULL DEFAULT ''"),
+    ("domain", "lab_target", "INTEGER NOT NULL DEFAULT 0"),
+    ("domain", "lab_progress", "REAL NOT NULL DEFAULT 0"),
+    ("domain", "tech_key", "TEXT NOT NULL DEFAULT ''"),
+    ("domain", "tech_progress", "REAL NOT NULL DEFAULT 0"),
+    ("player", "research_date", "TEXT NOT NULL DEFAULT ''"),
+    ("megumi", "research_points", "REAL NOT NULL DEFAULT 0"),
     ("megumi", "locked", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "favorite", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "drawer_id", "TEXT NOT NULL DEFAULT ''"),  # 原始抽到的人（赠送后 user_id 会变）
@@ -209,4 +225,6 @@ def initialize_schema(conn: sqlite3.Connection, tz=None) -> None:
                 "UPDATE player SET total_draws=(SELECT COUNT(*) FROM megumi h"
                 " WHERE h.group_id=player.group_id AND h.drawer_id=player.user_id)"
             )
+        if "experience" not in existing["player"]:
+            conn.execute("UPDATE player SET experience=total_draws+3*dispatch_done")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_megumi_day ON megumi (group_id, draw_date)")

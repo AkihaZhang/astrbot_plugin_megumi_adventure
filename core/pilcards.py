@@ -360,6 +360,39 @@ def lore_block(p: Painter, y, lore) -> int:
     return y + rem(0.45)
 
 
+def summary_card(p: Painter, d: dict) -> int:
+    ac = ACCENT[d["top"]]
+    y = header(p, M, ac, d["kicker"], d["name"])
+    y = extras_block(p, y, [s.removeprefix("🎉 ").removeprefix("🎁 ") for s in d["news"]])
+    x = M + rem(1.1)
+    width = W - 2 * x
+    y += rem(0.7)
+    p.text(x, y, d["caption"], rem(0.87), TEXT, bold=True)
+    y += rem(1.42)
+    p.rect((x, y, x + width, y + rem(0.42)), rem(0.21), fill=mix(TEXT, 0.1))
+    if d["pct"] > 0:
+        fill = max(rem(0.42), width * min(100, d["pct"]) / 100)
+        p.grad_rect((x, y, x + fill, y + rem(0.42)), rem(0.21), ac[1], ac[0])
+    y += rem(1.2)
+    for title, rows in d["sections"]:
+        p.line(y)
+        y += rem(0.58)
+        p.text(x, y, title, rem(0.8), ac[0], bold=True)
+        y += rem(1.28)
+        for row in rows:
+            for line in p.wrap(row, rem(0.76), width):
+                p.text(x, y, line, rem(0.76))
+                y += rem(1.2)
+        y += rem(0.48)
+    return footer(p, y, d["foot"], "") - M
+
+
+def quote_card(p: Painter, d: dict) -> int:
+    ac = ACCENT.get(d["top"], ACCENT["SR"])
+    y = header(p, M, ac, "惠惠语录", d["variant"])
+    return quote_block(p, y, d["line"]) + rem(0.35) - M
+
+
 def megumi_card(p: Painter, d: dict) -> int:
     r = d["r"]
     ac = ACCENT.get(r["tier"], ACCENT["R"])
@@ -671,6 +704,8 @@ def tavern_card(p: Painter, d: dict) -> int:
 
 
 PAINTERS = {
+    id(cards.SUMMARY_TMPL): summary_card,
+    id(cards.QUOTE_TMPL): quote_card,
     id(cards.MEGUMI_TMPL): megumi_card,
     id(cards.MULTI_TMPL): multi_card,
     id(cards.COLLECTION_TMPL): collection_card,
@@ -695,6 +730,10 @@ def render(reply: Reply, quality: int = 88) -> bytes | None:
     card_frame(p, height, ACCENT.get(data.get("r", {}).get("tier") or data.get("top") or
                                      ("SR" if tmpl is cards.DEX_TMPL else "SSR"), ACCENT["R"]))
     paint(p, data)
+    if data.get("bonded"):
+        for inset in (1, 8):
+            p.rect((M + inset, M + inset, W - M - inset, M + height - inset),
+                   rem(0.9) - inset, outline=GOLD, width=3)
     buf = io.BytesIO()
     p.im.save(buf, "JPEG", quality=quality, optimize=True)
     return buf.getvalue()

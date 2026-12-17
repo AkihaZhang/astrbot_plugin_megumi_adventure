@@ -80,6 +80,7 @@ def draw_extras(d: dict) -> list[str]:
         out.append(f"📜 解锁档案：{'、'.join(d['new_lore'])}（惠惠档案 {d['result'].variant.removesuffix('惠惠')}）")
     out += _ach_lines(d.get("achievements"))
     out += d.get("tasks") or []
+    out += d.get("news") or []
     if d.get("tip"):
         out.append("💡 " + d["tip"])
     return out
@@ -154,6 +155,7 @@ def multi_summary(d: dict) -> list[str]:
         out.append(f"📜 解锁 {total} 段档案：{'、'.join(names)}（发送「惠惠档案 变体名」查看）")
     out += _ach_lines(d.get("achievements"))
     out += d.get("tasks") or []
+    out += d.get("news") or []
     foot = []
     if d.get("pity_left") is not None:
         foot.append(f"距保底 {d['pity_left']} 抽")
@@ -191,6 +193,7 @@ def _detail(d: dict) -> str:
     out.append(f"#{d['id']}【{r.variant}】{_tags(r)}")
     out.append(f"主人：{d['owner']}" + (f" · 故乡：{d['region']}" if d.get("region") else "")
                + (f" · {d['status']}" if d.get("status") else ""))
+    out.extend(d.get("growth", []))
     out += [LINE, *_body(r)]
     if r.line:
         out += [LINE, f"「{r.line}」"]
@@ -286,13 +289,16 @@ def _achievements(d: dict) -> str:
 
 
 def _harvest(d: dict) -> str:
-    out = ["冒险归来！", LINE]
+    out = [*d.get("news", []), "冒险归来！", LINE]
     for e in d["events"]:
         mark = "✅" if e["success"] else "❌"
         extra = "，额外次数 +1" if e["extra"] else ""
         where = f"【{e['region']}】" if e.get("region") else ""
         harvest = "，丰收日翻倍" if e.get("harvest") else ""
-        out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{harvest}{extra}）")
+        detail = " · 紧急救援" if e.get("rescue") else ""
+        if e.get("bond_up"):
+            detail += " · 羁绊 +1" if e["bond"] < 100 else " · 羁绊已满，解锁羁绊之证"
+        out.append(f"{mark} {where}#{e['id']} {e['line']}（+{e['gain']} 结晶{harvest}{extra}{detail}）")
     out.append(LINE)
     out.append(f"共获得 {d['crystals']} 个结晶" + (f"、{d['draws']} 次额外冒险" if d["draws"] else ""))
     if d.get("domain_note"):
@@ -387,7 +393,7 @@ def _domain(d: dict) -> str:
     if c:
         out.append(f"正在建造：{c['title']} {c['progress']}/{c['cost']}（{c['pct']}%）")
         out.append(f"建成后：{c['effect']}")
-        out.append(f"按建筑工的速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工，全靠大家每天共建")
+        out.append(f"按当前速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工，全靠大家每天共建")
         out.append(LINE)
     for b in d["buildings"]:
         out.append(f"{DOMAIN_MARK[b['state']]} {b['title']} — {b['effect']}")
@@ -413,7 +419,7 @@ def tavern_foot(d: dict) -> str:
     if d["free_left"]:
         refresh = f"今天还能免费刷新 {d['free_left']}/{d['free_total']} 次"
     else:
-        refresh = f"免费刷新用完了，再刷新 {d['refresh_cost']} 结晶（每次翻倍）"
+        refresh = f"免费刷新用完了，再刷新 {d['refresh_cost']} 结晶（原价每次翻倍）"
     return f"{refresh} · 你有 {d['crystals']} 个结晶"
 
 
@@ -483,11 +489,21 @@ HELP_SECTIONS = {
 惠惠任务 — 每日任务进度
 惠惠成就 / 惠惠称号 名称
 惠惠日报 — 昨日出货""",
+    "养成": """研究院与伙伴养成
+惠惠主页 [@某人] — 等级、收集进度与称号
+惠惠互动 #编号 / 惠惠送礼 #编号 — 每只每天各一次，送礼默认花 2 结晶
+惠惠详情 #编号 — 查看羁绊、技能与档案
+惠惠研究院 [建造/升级] — 查看本群科技或开工
+惠惠研究 科技名 — 选定全群项目，如「惠惠研究 自动研发」
+惠惠共研 — 每人每天一次，增加研发值
+惠惠研发 [#编号] — 查看推荐或派驻一只空闲伙伴
+惠惠撤研 — 撤回自己的队员，保留科技进度""",
     "领域": """惠惠领域（全群一起建，建成后全群加成）
 惠惠共建 — 每天一次，给正在建的建筑添砖加瓦
 惠惠领域 — 建筑进度、加成和贡献榜
 惠惠建造 #编号 — 派惠惠当建筑工（按力量每小时出力）
 惠惠收工 #编号 — 叫建筑工回来
+惠惠研究院 建造 — 主基地 LV.1 开放，详见「惠惠帮助 养成」
 惠惠酒馆 — 酒馆建成后，花结晶招募来投奔的惠惠
 惠惠招募 栏位号 / 惠惠酒馆刷新 — 招募 / 换一批""",
     "管理": """管理员指令
@@ -502,6 +518,7 @@ HELP_SECTIONS = {
 HELP_ALIASES = {"收藏": "抽卡", "锁定": "抽卡", "流水": "结晶", "收集": "抽卡", "十连": "抽卡", "强化": "抽卡", "稀有度": "抽卡",
                 "兑换": "结晶", "许愿": "结晶", "派遣": "冒险", "对决": "冒险", "任务": "冒险", "成就": "冒险",
                 "共建": "领域", "建造": "领域", "酒馆": "领域", "管理员": "管理"}
+HELP_ALIASES.update(dict.fromkeys(("研究院", "研究", "科技", "共研", "研发", "互动", "送礼", "主页", "羁绊", "等级"), "养成"))
 HELP_INDEX = """惠惠大陆大冒险 指令
 ━━━━━━━━━━
 惠惠大陆大冒险 — 抓一只惠惠
@@ -514,6 +531,7 @@ HELP_INDEX = """惠惠大陆大冒险 指令
 惠惠帮助 结晶 — 流水、兑换、许愿、重铸、分解
 惠惠帮助 冒险 — 派遣、对决、赠送、任务、成就
 惠惠帮助 领域 — 共建、建筑工、酒馆
+惠惠帮助 养成 — 研究院、羁绊、冒险等级
 惠惠帮助 管理 — 管理员指令
 惠惠帮助 全部 — 一次看完"""
 HELP = "惠惠大陆大冒险 指令\n" + "\n".join(f"{HELP_LINE}\n{t}" for t in HELP_SECTIONS.values())
@@ -531,6 +549,13 @@ def help_text(topic: str = "") -> str:
 def to_text(reply: Reply) -> str:
     d = reply.data
     match reply.kind:
+        case "profile" | "research":
+            lines = [*d["news"], d["kicker"], d["name"], d["caption"]]
+            for title, rows in d["sections"]:
+                lines.extend([f"【{title}】", *rows])
+            return "\n".join([*lines, LINE, d["foot"]])
+        case "quote":
+            return f"\n惠惠语录 · {d['variant']}「{d['line']}」"
         case "msg":
             return d["text"]
         case "draw":

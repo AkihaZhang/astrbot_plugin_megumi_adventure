@@ -53,6 +53,10 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
             "megumi_routes": ["惠惠派遣推荐", "惠惠派遣状态", "惠惠自动派遣"],
             "megumi_harvest": ["惠惠收获", "惠惠一键收获", "惠惠一键收获 再派遣"],
             "megumi_ledger": ["惠惠流水", "惠惠流水 2"],
+            "megumi_research": ["惠惠研究院", "惠惠科技", "惠惠研究院 升级", "惠惠共研", "惠惠研发 #2",
+                                "惠惠研究 语录附带 2", "惠惠撤研"],
+            "megumi_profile": ["惠惠主页", "惠惠主页 @乙(2)"],
+            "megumi_interact": ["惠惠互动 #1", "惠惠送礼 #2"],
             "megumi_admin": ["惠惠管理 自检", "惠惠管理 流水 @乙(2)", "惠惠管理 备份"],
         }
         for expected, texts in cases.items():
@@ -186,3 +190,32 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         last = await self.send(self.plugin.megumi_admin, "惠惠管理 流水 2 @乙(2)", "2")
         self.assertEqual(last.count("管理员发放"), 1)
         self.assertIn("0 → 1", last)
+
+    async def test_lab_commands_and_gift_replay(self):
+        self.plugin.config["domain"] = {"cobuild_points": 1000}
+        await self.send(self.plugin.megumi_cobuild, "惠惠共建")
+        lab = self.plugin.megumi_research
+        self.assertIn("开工", await self.send(lab, "惠惠研究院 建造"))
+        self.svc.cobuild("g", "2", "乙")
+        self.assertIn("LV.1", await self.send(lab, "惠惠研究院"))
+        self.assertIn("在研", await self.send(lab, "惠惠研究 自动建造"))
+        self.assertIn("100", await self.send(lab, "惠惠共研"))
+        i = self.give()
+        self.assertIn("进驻", await self.send(lab, f"惠惠研发 #{i}"))
+        self.assertIn("撤回", await self.send(lab, "惠惠撤研"))
+        for _ in range(2):
+            await self.send(self.plugin.megumi_interact, f"惠惠送礼 #{i}", message_id="gift")
+        self.assertEqual(self.player()["crystals"], 98)
+        self.assertIn("羁绊", await self.send(self.plugin.megumi_interact, f"惠惠互动 #{i}"))
+        self.assertIn("乙", await self.send(self.plugin.megumi_profile, "惠惠主页 @乙(2)", "2"))
+
+    async def test_quote_appended_to_player_only_and_text_fallback(self):
+        from unittest.mock import patch
+        self.db.finish_research("g", "quote1", 1, 0)
+        with patch.object(self.svc.quote_rng, "random", return_value=0.0):
+            admin = await self.send(self.plugin.megumi_admin, "惠惠管理 状态")
+            self.assertNotIn("惠惠语录", admin)
+            reply = await self.send(self.plugin.megumi_profile, "惠惠主页")
+            self.assertIn("冒险者", reply)
+            self.assertEqual(reply.count("惠惠语录"), 1)
+            self.assertNotIn("惠惠语录", await self.send(self.plugin.megumi_profile, "惠惠主页"))

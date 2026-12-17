@@ -202,6 +202,14 @@ class MegumiAdventure(Star):
             if isinstance(first, Comp.Plain):
                 first.text = "\n" + first.text
             chain[:0] = [Comp.At(qq=u) for u in ats]
+        gid = self._gid(event)
+        if gid and reply.allow_quote and not self._text(event).startswith("惠惠管理"):
+            try:
+                quote = await self._call(self.svc.quote, gid)
+                if quote:
+                    chain.extend(await self._render(quote, event.unified_msg_origin))
+            except Exception as e:
+                logger.warning(f"[惠惠] 附加语录失败：{e}")
         return event.chain_result(chain)
 
     def _usage(self, event: AstrMessageEvent, text: str):
@@ -507,6 +515,52 @@ class MegumiAdventure(Star):
         if reply is None:
             yield event.plain_result("昨天本群没有人冒险。")
             return
+        yield await self._reply(event, reply)
+
+    @filter.regex(r"^惠惠主页(?:\s+.*|@.*)?$")
+    async def megumi_profile(self, event: AstrMessageEvent):
+        """查看自己或一位群友的冒险者主页"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        targets = self._targets(event)
+        if self._text(event) != "惠惠主页" or len(targets) > 1:
+            yield self._usage(event, "惠惠主页 [@某人]")
+            return
+        uid, name = (targets[0], "") if targets else self._who(event)
+        yield await self._reply(event, await self._call(self.svc.profile, gid, uid, name))
+
+    @filter.regex(r"^惠惠(?:互动|送礼)(?:\s+.*|#?\d+)?$")
+    async def megumi_interact(self, event: AstrMessageEvent):
+        """和自己的伙伴互动或送礼，提升羁绊"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        text = self._text(event)
+        i = commands.card_id(text[4:])
+        if i is None or self._targets(event):
+            yield self._usage(event, "惠惠互动 #编号 / 惠惠送礼 #编号")
+            return
+        uid, _ = self._who(event)
+        reply = await self._action(event, self.svc.interact, gid, uid, i, text.startswith("惠惠送礼"))
+        yield await self._reply(event, reply)
+
+    @filter.regex(r"^惠惠(?:研究院|科技|研究|共研|研发|撤研)(?:\s+.*|#?\d+)?$")
+    async def megumi_research(self, event: AstrMessageEvent):
+        """查看研究院、建造升级、选课题、共研、派驻或撤回队员"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        text = self._text(event)[2:]
+        action = "研究院" if text.startswith("研究院") else text[:2]
+        arg = text[len(action):].strip()
+        if action in ("研究院", "科技"):
+            if arg not in ("", "建造", "升级"):
+                yield self._usage(event, "惠惠研究院 [建造/升级] · 惠惠研究 科技名")
+                return
+            action, arg = arg or "研究院", ""
+        uid, name = self._who(event)
+        reply = await self._action(event, self.svc.research, gid, uid, name, action, arg)
         yield await self._reply(event, reply)
 
     # ---------- 惠惠领域（共建） ----------

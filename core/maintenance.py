@@ -52,6 +52,28 @@ def config_issues(cfg) -> list[str]:
                 total += value
         except (TypeError, ValueError, OverflowError):
             bad.append(key)
+    limits = {
+        "growth": {"gift_cost": (0, None), "bond_rate": (0, 100), "cat_speed": (0, 90),
+                   "maid_crystal": (0, 100), "nurse_retry": (0, 100), "tavern_discount": (0, None)},
+        "research": {"daily_points": (1, None), "per_intelligence": (0, None), "researcher_bonus": (0, None),
+                     "quote_cooldown": (0, None), **{f"cost_lab{i}": (1, None) for i in range(1, 4)}},
+    }
+    for group, fields in limits.items():
+        section = cfg(group, {})
+        if not isinstance(section, dict):
+            bad.append(group)
+            continue
+        for key, (low, high) in fields.items():
+            if key not in section:
+                continue
+            try:
+                value = float(section[key])
+                if not math.isfinite(value) or value < low or (high is not None and value > high):
+                    raise ValueError
+                if key != "per_intelligence" and not value.is_integer():
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                bad.append(f"{group}.{key}")
     if total == 0:
         bad.append("抽卡权重总和")
     try:

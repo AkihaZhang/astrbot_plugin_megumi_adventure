@@ -425,6 +425,90 @@
       }
     }
   },
+  "research": {
+    "type": "object",
+    "description": "惠惠研究院",
+    "hint": "随「惠惠共建」启停。升级过程中是否能研发取决于「建造共研」科技。",
+    "items": {
+      "cost_lab1": {
+        "type": "int",
+        "description": "研究院 LV.1 建造值",
+        "default": 1000
+      },
+      "cost_lab2": {
+        "type": "int",
+        "description": "研究院 LV.2 建造值",
+        "default": 5000
+      },
+      "cost_lab3": {
+        "type": "int",
+        "description": "研究院 LV.3 建造值",
+        "default": 10000
+      },
+      "daily_points": {
+        "type": "int",
+        "description": "每人每天「惠惠共研」增加的研发值",
+        "default": 100
+      },
+      "per_intelligence": {
+        "type": "float",
+        "description": "每点智力每小时产出的研发值",
+        "default": 1.0
+      },
+      "researcher_bonus": {
+        "type": "int",
+        "description": "研究员惠惠的研发加成（%）",
+        "default": 50
+      },
+      "quotes": {
+        "type": "bool",
+        "description": "解锁「语录附带」后允许玩家指令附加语录",
+        "default": true
+      },
+      "quote_cooldown": {
+        "type": "int",
+        "description": "同群两张语录之间至少间隔的秒数",
+        "default": 120
+      }
+    }
+  },
+  "growth": {
+    "type": "object",
+    "description": "伙伴养成与变体技能",
+    "hint": "数值填 0 可关闭对应加成或免除送礼花费。建筑惠惠的加成在「惠惠共建」中设置。",
+    "items": {
+      "gift_cost": {
+        "type": "int",
+        "description": "每次送礼消耗的结晶",
+        "default": 2
+      },
+      "bond_rate": {
+        "type": "int",
+        "description": "羁绊达到 60 后增加的派遣成功率（百分点）",
+        "default": 3
+      },
+      "cat_speed": {
+        "type": "int",
+        "description": "猫娘惠惠减少派遣耗时（%，上限 90）",
+        "default": 10
+      },
+      "maid_crystal": {
+        "type": "int",
+        "description": "女仆惠惠增加派遣成功奖励结晶（%）",
+        "default": 10
+      },
+      "nurse_retry": {
+        "type": "int",
+        "description": "护士惠惠派遣失败后重新判定一次的概率（%）",
+        "default": 20
+      },
+      "tavern_discount": {
+        "type": "int",
+        "description": "持有酒鬼惠惠时每天首次付费刷新减免的结晶",
+        "default": 1
+      }
+    }
+  },
   "tavern": {
     "type": "object",
     "description": "惠惠酒馆",

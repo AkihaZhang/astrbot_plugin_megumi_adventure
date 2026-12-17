@@ -136,8 +136,36 @@ body {
 </style>
 """
 
+SUMMARY_TMPL = BASE_CSS + """
+<div class="card r-{{ top }}">
+  <div class="head"><div style="width:100%;overflow-wrap:anywhere">
+    <div class="kicker">{{ kicker }}</div>
+    <div class="name">{{ name|e }}</div>
+  </div></div>
+  {% for n in news %}<div class="extra">{{ n|e }}</div>{% endfor %}
+  <div class="sec">
+    <div style="font-weight:700;font-size:0.86rem">{{ caption }}</div>
+    <div class="bar" style="margin-top:0.55rem"><i style="width:{{ pct }}%"></i></div>
+  </div>
+  {% for title, rows in sections %}
+    <div class="sec">
+      <div style="font-weight:700;color:var(--ac);font-size:0.8rem">{{ title }}</div>
+      {% for line in rows %}<div style="font-size:0.76rem;margin-top:0.35rem">{{ line|e }}</div>{% endfor %}
+    </div>
+  {% endfor %}
+  <div class="foot">{{ foot }}</div>
+</div>
+"""
+
+QUOTE_TMPL = BASE_CSS + """
+<div class="card r-{{ top }}">
+  <div class="head"><div><div class="kicker">惠惠语录</div><div class="name">{{ variant }}</div></div></div>
+  <div class="quote">「{{ line }}」</div>
+</div>
+"""
+
 MEGUMI_TMPL = BASE_CSS + """
-<div class="card r-{{ r.tier }}">
+<div class="card r-{{ r.tier }}"{% if bonded %} style="border:0.23rem double #f4c656"{% endif %}>
   <div class="head">
     <div class="badge">{{ r.tier }}</div>
     <div>
@@ -395,7 +423,7 @@ def _domain_data(d: dict) -> dict:
     c = d["current"]
     eta = ""
     if c:
-        eta = f"按建筑工的速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工"
+        eta = f"按当前速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工"
     mine = []
     if d["bonuses"]:
         mine.append("全群加成：" + " · ".join(d["bonuses"]))
@@ -480,6 +508,10 @@ def build(reply: Reply) -> tuple[str, dict] | None:
     """返回 (模板, 数据)；不适合出图的返回 None，调用方改用文字。"""
     d = reply.data
     match reply.kind:
+        case "profile" | "research":
+            return SUMMARY_TMPL, d
+        case "quote":
+            return QUOTE_TMPL, d
         case "draw":
             if d.get("compact"):
                 return None
@@ -499,6 +531,8 @@ def build(reply: Reply) -> tuple[str, dict] | None:
         case "detail":
             data = _megumi_data(d["result"])
             extras = [d["headline"]] if d.get("headline") else []
+            extras.extend(d.get("growth", []))
+            data["bonded"] = d.get("bonded", False)
             extras += [f"解锁成就【{a['name']}】，奖励 {a['reward']} 结晶" for a in d.get("achievements") or []]
             kicker = f"#{d['id']}" + (f" · 故乡 {d['region']}" if d.get("region") else "")
             data.update(kicker=kicker, owner=f"主人：{d['owner']}", extras=extras, lore=d.get("lore") or [],

@@ -33,12 +33,14 @@ PLAYER_DEFAULTS = {
     "exchange_date": "", "dispatch_done": 0, "gift_count": 0, "gift_date": "",
     "dispatch_success": 0, "fest_pity": 0, "fest_key": "",
     "task_date": "", "task_draw": 0, "task_dispatch": 0, "task_duel": 0, "task_done": "",
-    "cobuild_date": "", "tavern_date": "", "tavern_slots": "", "tavern_free": 0, "tavern_paid": 0,
+    "experience": 0, "research_date": "", "cobuild_date": "",
+    "tavern_date": "", "tavern_slots": "", "tavern_free": 0, "tavern_paid": 0,
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
                  "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank",
-                 "build_since", "build_points", "locked", "favorite"}
+                 "bond", "interact_day", "present_day",
+                 "build_since", "build_points", "research_points", "locked", "favorite"}
 
 
 class Storage:
@@ -192,6 +194,8 @@ class Storage:
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
+            "bond": r["bond"], "interact_day": r["interact_day"], "present_day": r["present_day"],
+            "research_points": r["research_points"],
             "build_since": r["build_since"], "build_points": r["build_points"],
             "locked": bool(r["locked"]), "favorite": bool(r["favorite"]), "result": result,
         }
@@ -411,9 +415,12 @@ class Storage:
     def quick_check(self) -> bool:
         with self._lock:
             self._conn.execute("SELECT id,locked,favorite FROM megumi LIMIT 0")
-            self._conn.execute("SELECT crystals FROM player LIMIT 0")
+            self._conn.execute("SELECT crystals,experience,research_date FROM player LIMIT 0")
+            self._conn.execute("SELECT bond,interact_day,present_day,research_points FROM megumi LIMIT 0")
             self._conn.execute("SELECT operation_id,delta FROM crystal_ledger LIMIT 0")
             self._conn.execute("SELECT message_id FROM handled_message LIMIT 0")
+            self._conn.execute("SELECT lab_target,lab_progress,tech_key,tech_progress FROM domain LIMIT 0")
+            self._conn.execute("SELECT key,done_at FROM technology LIMIT 0")
             return [r[0] for r in self._conn.execute("PRAGMA quick_check")] == ["ok"]
 
     def backup_to(self, path: str | Path) -> None:
@@ -467,6 +474,43 @@ class Storage:
         with self.transaction():
             self._conn.execute("UPDATE domain SET progress=?, last_settle=? WHERE group_id=?",
                                (progress, last_settle, gid))
+
+    def set_lab_build(self, gid: str, target: int, points: float) -> None:
+        with self.transaction():
+            self._conn.execute("UPDATE domain SET lab_target=?, lab_progress=? WHERE group_id=?",
+                               (target, points, gid))
+
+    def set_research(self, gid: str, key: str, points: float) -> None:
+        with self.transaction():
+            self._conn.execute("UPDATE domain SET tech_key=?, tech_progress=? WHERE group_id=?",
+                               (key, points, gid))
+
+    def technologies(self, gid: str) -> set[str]:
+        with self._lock:
+            return {r[0] for r in self._conn.execute("SELECT key FROM technology WHERE group_id=?", (gid,))}
+
+    def finish_research(self, gid: str, key: str, at: int, carry: float) -> int:
+        with self.transaction():
+            self._conn.execute("INSERT INTO technology (group_id,key,done_at) VALUES (?,?,?)", (gid, key, at))
+            self.set_research(gid, "", carry)
+            return self._conn.execute(
+                "UPDATE megumi SET status='idle', research_points=0 WHERE group_id=? AND status='research'",
+                (gid,),
+            ).rowcount
+
+    def researchers(self, gid: str) -> list[dict]:
+        with self._lock:
+            return [self._row(r) for r in self._conn.execute(
+                "SELECT * FROM megumi WHERE group_id=? AND status='research' ORDER BY id", (gid,)
+            )]
+
+    def group_players(self, gid: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user_id FROM player WHERE group_id=? UNION SELECT user_id FROM megumi WHERE group_id=?",
+                (gid, gid),
+            )
+            return [r[0] for r in rows]
 
     def domain_done(self, gid: str) -> dict[str, int]:
         """已建成的建筑：{key: 建成时间}。"""

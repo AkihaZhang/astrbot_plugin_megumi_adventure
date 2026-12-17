@@ -66,6 +66,6 @@ class GroupJobs:
                 if text and group["umo"]:
                     if not await self.send(group["umo"], msg(text, at=False)):
                         raise RuntimeError("平台返回发送失败")
-                    self.logger.info(f"[惠惠] 群 {gid} 的惠惠领域有建筑建成")
+                    self.logger.info(f"[惠惠] 群 {gid} 的惠惠领域有建筑或科技完成")
             except Exception as exc:
                 self.logger.warning(f"[惠惠] 群 {gid} 领域结算或公告失败：{exc}")

@@ -1247,7 +1247,8 @@ class ServiceTest(unittest.TestCase):
 
         static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json", "domain.json")]
         static.extend((ROOT / "core" / name).read_text(encoding="utf-8")
-                      for name in ("service.py", "domain.py", "progress.py", "tavern.py", "collection.py", "dispatch.py"))
+                      for name in ("service.py", "domain.py", "progress.py", "tavern.py", "collection.py", "dispatch.py",
+                                   "growth.py", "research.py"))
         need = {c for t in static for c in t if ord(c) > 0x7F and not is_emoji(c)}
         need |= {c for t in drawn for c in t if not c.isspace()}  # 卡片上实际画出来的字，一个都不能缺
         for fn in ("NotoSansSC-Subset-Regular.ttf", "NotoSansSC-Subset-Bold.ttf"):
@@ -1282,6 +1283,7 @@ class MigrationTest(unittest.TestCase):
             db = Storage(path)
             p = db.get_player("g", "u", "2026-11-30")
             self.assertEqual((p["name"], p["pity"], p["today_count"], p["total_draws"]), ("老玩家", 3, 1, 1))
+            self.assertEqual(p["experience"], 1)
             self.assertEqual(db.dex("g", "u"), {r.variant})
             self.assertEqual(db.dex_best("g", "u", r.variant), 0)
             svc = MegumiService(db, T, lambda k, d: d, lambda: datetime(2026, 11, 30, 12, tzinfo=TZ))
