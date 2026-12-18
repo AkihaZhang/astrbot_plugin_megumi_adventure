@@ -10,13 +10,13 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 
-from .gacha import STAT_NAMES, TIERS, DrawResult
+from . import portraits, radar
+from .gacha import MAP_H, MAP_W, STAT_NAMES, TIERS, DrawResult
 from .render import draw_extras, draw_footer, multi_note, multi_summary, tavern_foot
 from .service import Reply
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
 MAP_PATH = Path(__file__).resolve().parent.parent / "resources" / "map.png"
-MAP_W, MAP_H = 786, 743
 
 
 @lru_cache(maxsize=1)
@@ -49,9 +49,17 @@ body {
 .r-UR  { --ac: #ff78aa; --ac2: #825aff; --ac-rgb: 255,120,170; --ac2-rgb: 130,90,255; }
 .head {
   display: flex; align-items: center; gap: 0.9rem; padding: 1rem 1.1rem 0.9rem;
-  background: linear-gradient(100deg, rgba(var(--ac2-rgb), 0.45), transparent 75%);
+  background: linear-gradient(100deg, rgba(var(--ac2-rgb), 0.45), transparent 75%),
+              repeating-linear-gradient(117deg, transparent 0 .85rem, rgba(var(--ac-rgb), .07) .85rem .94rem);
   border-bottom: 0.05rem solid rgba(255,255,255,0.08);
 }
+.portrait { background:white; border:.1rem solid var(--ac); border-radius:.9rem; padding:.35rem;
+            object-fit:contain; width:12rem; height:12rem; }
+.head .portrait { width:3.6rem; height:3.6rem; padding:.1rem; margin-left:auto; border-radius:.42rem; }
+.visual { display:flex; align-items:center; justify-content:space-between; }
+.visual svg { width:16.5rem; }
+.card.maxed { border:.15rem solid #f4c656; }
+.maxed .seal { color:#f4c656; font-size:1.3rem; margin-left:auto; white-space:nowrap; }
 .badge {
   min-width: 3.6rem; height: 3.6rem; border-radius: 0.8rem; padding: 0 0.4rem;
   display: flex; align-items: center; justify-content: center;
@@ -138,10 +146,10 @@ body {
 
 SUMMARY_TMPL = BASE_CSS + """
 <div class="card r-{{ top }}">
-  <div class="head"><div style="width:100%;overflow-wrap:anywhere">
+  <div class="head"><div style="flex:1;overflow-wrap:anywhere">
     <div class="kicker">{{ kicker }}</div>
     <div class="name">{{ name|e }}</div>
-  </div></div>
+  </div>{% if portrait %}<img class="portrait" src="{{ portrait }}" alt="{{ portrait_name|e }}">{% endif %}</div>
   {% for n in news %}<div class="extra">{{ n|e }}</div>{% endfor %}
   <div class="sec">
     <div style="font-weight:700;font-size:0.86rem">{{ caption }}</div>
@@ -165,7 +173,7 @@ QUOTE_TMPL = BASE_CSS + """
 """
 
 MEGUMI_TMPL = BASE_CSS + """
-<div class="card r-{{ r.tier }}"{% if bonded %} style="border:0.23rem double #f4c656"{% endif %}>
+<div class="card r-{{ r.tier }} {{ 'maxed' if maxed }}"{% if bonded %} style="border:0.23rem double #f4c656"{% endif %}>
   <div class="head">
     <div class="badge">{{ r.tier }}</div>
     <div>
@@ -173,12 +181,35 @@ MEGUMI_TMPL = BASE_CSS + """
       <div class="name">{{ r.variant }}</div>
       {% if tags %}<div class="tags">{% for t in tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>{% endif %}
     </div>
+    {% if maxed %}<span class="seal">◆ ◆ ◆</span>{% endif %}
   </div>
+  {% if portrait %}
+  <div class="sec visual">
+    <img class="portrait" src="{{ portrait }}" alt="{{ r.variant|e }}">
+    <svg viewBox="-250 -200 500 400" role="img" aria-label="五维">
+      {% for ring in radar.rings %}
+      <polygon points="{% for x,y in ring %}{{ x }},{{ y }} {% endfor %}" fill="none" stroke="#ffffff38" stroke-width="2"/>
+      {% endfor %}
+      {% for x,y in radar.rings[-1] %}
+      <line x1="0" y1="0" x2="{{ x }}" y2="{{ y }}" stroke="#ffffff38" stroke-width="2"/>
+      {% endfor %}
+      <polygon points="{% for x,y in radar.vertices %}{{ x }},{{ y }} {% endfor %}" style="fill:var(--ac);fill-opacity:.35;stroke:var(--ac);stroke-width:4"/>
+      {% for x,y in radar.vertices %}
+      <circle cx="{{ x }}" cy="{{ y }}" r="6" fill="white"/>
+      {% endfor %}
+      {% for x,y in radar.labels %}
+      {% set stat=stats[loop.index0] %}
+      <text x="{{ x }}" y="{{ y }}" text-anchor="middle" dominant-baseline="central" font-size="29" font-weight="bold" fill="{{ '#ffda78' if stat.v == 10 else '#f8f5fa' }}">{{ stat.k }} {{ stat.v }}</text>
+      {% endfor %}
+    </svg>
+  </div>
+  {% else %}
   <div class="sec">
     {% for s in stats %}
     <div class="stat"><span class="k">{{ s.k }}</span><div class="bar"><i style="width: {{ s.v * 10 }}%"></i></div><span class="v">{{ s.v }}</span></div>
     {% endfor %}
   </div>
+  {% endif %}
   <div class="sec traits">
     {% if r.personality %}
       <div class="trait"><div class="k">性格</div><div class="v">{{ r.personality }}</div></div>
@@ -205,7 +236,7 @@ MEGUMI_TMPL = BASE_CSS + """
       <span>{% if it.unlocked %}{{ it.text }}{% else %}强化到 {{ it.need }} 解锁{% endif %}</span></div>{% endfor %}
   </div>{% endif %}
   {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
-  <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
+  <div class="foot"><span>{{ foot }}</span><span>{{ owner|e }}</span></div>
 </div>
 """
 
@@ -228,7 +259,7 @@ COLLECTION_TMPL = BASE_CSS + """
 <div class="card r-{{ top }}">
   <div class="head"><div style="flex:1">
     <div class="kicker">{{ heading }}</div>
-    <div class="name">{% if title %}<span class="title">【{{ title }}】</span>{% endif %}{{ owner }}</div>
+    <div class="name">{% if title %}<span class="title">【{{ title }}】</span>{% endif %}{{ owner|e }}</div>
     <div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div>
   </div></div>
   <div class="sec list roster">
@@ -254,9 +285,9 @@ DEX_TMPL = BASE_CSS + """
 <div class="card r-SR">
   <div class="head"><div style="flex:1">
     <div class="kicker">惠惠图鉴</div>
-    <div class="name">{{ owner }}</div>
-    <div class="muted">常驻 {{ got }} / {{ all }}</div>
-    <div class="progress"><i style="width: {{ (got * 100 / all) | round(1) }}%"></i></div>
+    <div class="name">{{ owner|e }}</div>
+    <div class="muted">常驻 {{ got }} / {{ all }} · {{ completion }}%</div>
+    <div class="progress"><i style="width: {{ completion }}%"></i></div>
   </div></div>
   {% for g in groups %}
   <div class="sec"><div class="subhead">{{ g.region }}{% if g.done %} · 已集齐{% endif %}</div><div class="grid">
@@ -305,7 +336,7 @@ TAVERN_TMPL = BASE_CSS + """
   <div class="sec lines">
     {% for l in lines %}<div class="muted">{{ l }}</div>{% endfor %}
   </div>
-  <div class="foot"><span>惠惠招募 栏位号 · 惠惠酒馆刷新</span><span>{{ owner }}</span></div>
+  <div class="foot"><span>惠惠招募 栏位号 · 惠惠酒馆刷新</span><span>{{ owner|e }}</span></div>
 </div>
 """
 
@@ -316,7 +347,7 @@ RANK_TMPL = BASE_CSS + """
     <div class="row hdr"><span></span><span></span><span class="num">SSR</span><span class="num">图鉴</span><span class="num">满强化</span></div>
     {% for r in rows %}
     <div class="row {{ 'top' if loop.index <= 3 }}"><span class="no">{{ loop.index }}</span>
-      <span>{% if r.title %}<span class="title">【{{ r.title }}】</span>{% endif %}{{ r.name or r.user_id }}</span>
+      <span>{% if r.title %}<span class="title">【{{ r.title }}】</span>{% endif %}{{ (r.name or r.user_id)|e }}</span>
       <span class="num">{{ r.ssr }}</span><span class="num">{{ r.kinds }}</span><span class="num">{{ r.maxed }}</span></div>
     {% endfor %}
   </div>
@@ -329,12 +360,19 @@ MAP_TMPL = BASE_CSS + """
 .map { position: relative; margin: 0.9rem 1.1rem; border-radius: 0.6rem; overflow: hidden; background: #fff; }
 .map img { display: block; width: 100%; }
 .pin {
-  position: absolute; transform: translate(-50%, -50%); white-space: nowrap;
-  font-size: 0.62rem; font-weight: 700; padding: 0.12rem 0.42rem; border-radius: 0.8rem;
-  border: 0.06rem solid rgba(255,255,255,0.9); box-shadow: 0 0.1rem 0.3rem rgba(0,0,0,0.45);
+  position:absolute; transform:translate(-50%, -50%); white-space:nowrap; text-align:center;
+  font-size:.79rem; color:#fffdee; font-weight:bold; -webkit-text-stroke:.13rem #1f2835; paint-order:stroke fill;
+  text-shadow:0 .06rem .08rem #1f2835;
 }
-.pin.open { background: #f4c656; color: #2a1a10; }
-.pin.lock { background: rgba(30,24,36,0.86); color: rgba(243,236,244,0.75); }
+.pin.lock { color:#dde5ec; }
+.pin.event { color:#ffd97d; }
+.pin .flags { position:absolute; width:max-content; top:100%; left:50%; transform:translateX(-50%); }
+.pin .flags span { display:block; margin:.05rem auto; font-size:.52rem; width:max-content;
+  padding:.02rem .32rem; border:.04rem solid white; border-radius:1rem; background:#1f2835; color:white;
+  text-shadow:none; -webkit-text-stroke:0; }
+.pin .flags .harvest { color:#1f2835; background:#ffd97d; }
+.pin .flags .work { background:#2263a9; }
+.pin .flags .ready { background:#c74921; }
 .legend { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem 0.8rem; }
 .lg { font-size: 0.66rem; display: flex; justify-content: space-between; gap: 0.4rem;
       padding: 0.3rem 0.45rem; border-radius: 0.4rem; background: rgba(255,255,255,0.04); }
@@ -344,17 +382,24 @@ MAP_TMPL = BASE_CSS + """
 <div class="card r-SSR">
   <div class="head"><div style="flex:1">
     <div class="kicker">惠惠大陆地图</div>
-    <div class="name">{{ owner }}</div>
+    <div class="name">{{ owner|e }}</div>
     <div class="muted">已探索 {{ open_count }} / {{ total }} · 累计派遣成功 {{ success }} 次</div>
     <div class="progress"><i style="width: {{ (open_count * 100 / total) | round(1) }}%"></i></div>
   </div></div>
   <div class="map">
     {% if map_uri %}<img src="{{ map_uri }}">{% endif %}
     {% for r in regions %}
-    <div class="pin {{ 'open' if r.open else 'lock' }}" style="left: {{ r.px }}%; top: {{ r.py }}%">
-      {{ r.name }}{% if not r.open %} · {{ r.unlock }}{% endif %}</div>
+    <div class="pin {{ 'open' if r.open else 'lock' }} {{ 'event' if r.event }}" style="left: {{ r.px }}%; top: {{ r.py }}%">
+      {{ r.short }}
+      <div class="flags">
+        {% if not r.open %}<span>{{ r.unlock }} 次解锁</span>{% endif %}
+        {% if r.event %}<span class="harvest">丰收日</span>{% endif %}
+        {% if r.visitors %}<span class="work {{ 'ready' if r.ready }}">{{ '待收获' if r.ready else '派遣中' }} {% if r.ready and r.ready < r.visitors %}{{ r.ready }}/{% endif %}{{ r.visitors }}</span>{% endif %}
+      </div>
+    </div>
     {% endfor %}
   </div>
+  {% for line in dispatches %}<div class="extra">{{ line|e }}</div>{% endfor %}
   <div class="sec legend">
     {% for r in regions_sorted %}
     <div class="lg {{ '' if r.open else 'lock' }}"><b>{{ r.name }}</b><span>{{ r.focus }} · ×{{ r.mult }}</span></div>
@@ -367,7 +412,7 @@ MAP_TMPL = BASE_CSS + """
 
 
 MULTI_TMPL = BASE_CSS + """
-<div class="card r-{{ r.tier }}">
+<div class="card r-{{ r.tier }} {{ 'maxed' if maxed }}">
   <div class="head">
     <div class="badge">{{ r.tier }}</div>
     <div>
@@ -375,6 +420,7 @@ MULTI_TMPL = BASE_CSS + """
       <div class="name">{{ r.variant }}</div>
       {% if tags %}<div class="tags">{% for t in tags %}<span class="tag">{{ t }}</span>{% endfor %}</div>{% endif %}
     </div>
+    {% if portrait %}<img class="portrait" src="{{ portrait }}" alt="{{ portrait_name|e }}">{% endif %}
   </div>
   <div class="sec"><div class="mgrid">
     {% for it in items %}
@@ -384,7 +430,7 @@ MULTI_TMPL = BASE_CSS + """
   </div></div>
   <div class="sec"><div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div></div>
   {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
-  <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
+  <div class="foot"><span>{{ foot }}</span><span>{{ owner|e }}</span></div>
 </div>
 """
 
@@ -432,7 +478,7 @@ DOMAIN_TMPL = BASE_CSS + """
     {% for r in rows %}<div class="row {{ 'top' if loop.index <= 3 }}"><span class="no">{{ loop.index }}</span>
       <span>{{ r.name }}</span><span>{{ r.points }}</span></div>{% endfor %}
   </div>{% endif %}
-  <div class="foot"><span>{{ foot }}</span><span>{{ owner }}</span></div>
+  <div class="foot"><span>{{ foot }}</span><span>{{ owner|e }}</span></div>
 </div>
 """
 
@@ -524,11 +570,12 @@ def _megumi_data(r: DrawResult) -> dict:
         tags.append("保底")
     return {
         "r": r.to_dict(), "burst_tier": (r.burst_tier or "").replace("⭐", "★"),
+        "portrait_name": r.variant, "radar": radar.geometry(r.stats), "maxed": r.maxed,
         "stats": [{"k": k, "v": r.stats.get(k, 0)} for k in STAT_NAMES], "tags": tags,
     }
 
 
-def build(reply: Reply) -> tuple[str, dict] | None:
+def _build(reply: Reply) -> tuple[str, dict] | None:
     """返回 (模板, 数据)；不适合出图的返回 None，调用方改用文字。"""
     d = reply.data
     match reply.kind:
@@ -569,7 +616,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
             counts = [{"r": t, "n": d["counts"].get(t, 0)} for t in reversed(TIERS)]
             return COLLECTION_TMPL, {**d, "counts": counts, "top": top}
         case "dex":
-            return DEX_TMPL, d
+            return DEX_TMPL, dict(d, completion=round(100 * d["got"] / max(1, d["all"]), 1))
         case "multi":
             return MULTI_TMPL, _multi_data(d)
         case "ranking":
@@ -581,8 +628,20 @@ def build(reply: Reply) -> tuple[str, dict] | None:
         case "tavern":
             return TAVERN_TMPL, _tavern_data(d)
         case "map":
-            regions = [dict(r, px=round(r["x"] * 100 / MAP_W, 2), py=round(r["y"] * 100 / MAP_H, 2),
+            regions = [dict(r, short=r["name"].removeprefix("惠惠大陆").removeprefix("惠惠"),
+                            px=round(r["x"] * 100 / MAP_W, 2), py=round(r["y"] * 100 / MAP_H, 2),
                             mult=f"{r['mult']:g}") for r in d["regions"]]
             return MAP_TMPL, dict(d, regions=regions, map_uri=map_data_uri(),
                                   regions_sorted=sorted(regions, key=lambda r: r["unlock"]))
     return None
+
+
+def build(reply: Reply, *, include_art=True) -> tuple[str, dict] | None:
+    built = _build(reply)
+    if not built:
+        return None
+    template, data = built
+    if name := data.get("portrait_name"):
+        uri = portraits.bundled_uri(name) if include_art else ""
+        data = dict(data, portrait=uri)
+    return template, data

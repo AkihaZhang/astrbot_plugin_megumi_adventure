@@ -75,6 +75,12 @@ class Storage:
 
     # ---------- 玩家 ----------
 
+    def has_player(self, gid: str, uid: str) -> bool:
+        with self._lock:
+            return self._conn.execute(
+                "SELECT 1 FROM player WHERE group_id=? AND user_id=?", (gid, uid)
+            ).fetchone() is not None
+
     def get_player(self, gid: str, uid: str, today: str) -> dict:
         """返回玩家状态；按天计数的字段在跨天后视为 0。"""
         with self._lock:

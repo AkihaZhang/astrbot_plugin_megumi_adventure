@@ -10,7 +10,7 @@ from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Context, Star, StarTools
 
-from .core import cards, commands, maintenance, notice, render
+from .core import cards, commands, diagnostics, maintenance, notice, portraits, render
 from .core.gacha import Templates
 from .core.jobs import MAX_TRIES, GroupJobs, daily_backup
 from .core.migrate import migrate_config
@@ -39,6 +39,8 @@ class MegumiAdventure(Star):
         if changed:
             logger.info(f"[惠惠] 已按 templates.json 更新 {changed} 只惠惠的稀有度")
         self._lock = asyncio.Lock()
+        self.timings = diagnostics.Timings()
+        self._simulation = asyncio.Lock()
         self.jobs = GroupJobs(self.svc, self._call, self._push, logger)
         self._report_task: asyncio.Task | None = None
         self.version = notice.read_version(PLUGIN_DIR / "metadata.yaml")
@@ -137,8 +139,9 @@ class MegumiAdventure(Star):
         return uid, (event.get_sender_name() or uid)
 
     async def _call(self, fn, *args, **kwargs):
-        async with self._lock:
-            return await asyncio.to_thread(fn, *args, **kwargs)
+        with self.timings.measure("业务"):
+            async with self._lock:
+                return await asyncio.to_thread(fn, *args, **kwargs)
 
     async def _action(self, event: AstrMessageEvent, fn, *args):
         """只按平台消息号去重。消息号缺失时，同一人可以连续发送相同文字。"""
@@ -151,13 +154,14 @@ class MegumiAdventure(Star):
 
     async def _render(self, reply: Reply, umo: str | None = None) -> list:
         """Reply → 消息链组件。图片模式下先用首选引擎，失败换另一个，都不行发文字。"""
-        if str(self._cfg("render_mode", "image")) == "image" and cards.build(reply):
+        if str(self._cfg("render_mode", "image")) == "image" and cards.build(reply, include_art=False):
             engines = [self._render_local, self._render_remote]
             if str(self._cfg("render_engine", "local")) == "remote":
                 engines.reverse()
-            for engine in engines:
-                if comp := await engine(reply, umo):
-                    return [comp]
+            with self.timings.measure("出图"):
+                for engine in engines:
+                    if comp := await engine(reply, umo):
+                        return [comp]
         return [Comp.Plain(render.to_text(reply))]
 
     def _render_label(self) -> str:
@@ -170,7 +174,8 @@ class MegumiAdventure(Star):
         try:
             from .core import pilcards  # Pillow 是 AstrBot 自带依赖；放在这里导入，万一缺失也不影响文字
 
-            data = await asyncio.to_thread(pilcards.render, reply)
+            data = await asyncio.to_thread(pilcards.render, reply, portrait_dir=self.data_dir / "portraits",
+                                           show_portraits=self._cfg("show_portraits", True))
         except Exception as e:
             logger.warning(f"[惠惠] 本地出图失败：{e}")
             return None
@@ -178,7 +183,7 @@ class MegumiAdventure(Star):
 
     async def _render_remote(self, reply: Reply, umo: str | None = None):
         """AstrBot 文转图服务（网页截图），慢，作备用。"""
-        built = cards.build(reply)
+        built = await asyncio.to_thread(cards.build, reply, include_art=self._cfg("show_portraits", True))
         if not built:
             return None
         tmpl, data = built
@@ -312,6 +317,32 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, await self._call(self.svc.detail, gid, draw_id))
 
+    @filter.regex(r"^惠惠立绘")
+    async def megumi_portrait(self, event: AstrMessageEvent):
+        """单独查看本群伙伴的立绘，适合保存为表情。"""
+        if not (gid := self._gid(event)):
+            return
+        ident = commands.card_id(self._text(event)[4:])
+        if ident is None:
+            yield self._usage(event, "用法：惠惠立绘 #编号")
+            return
+        if not self._cfg("show_portraits", True) or self._cfg("render_mode", "image") != "image":
+            yield event.plain_result("图片或立绘已关闭，可以用「惠惠详情 #编号」查看档案。")
+            return
+        row = await self._call(self.storage.get_megumi, gid, ident)
+        if row is None:
+            yield event.plain_result(f"本群没有编号 #{ident} 的惠惠。")
+            return
+        try:
+            png = await asyncio.to_thread(portraits.standalone, row["result"].variant, self.data_dir / "portraits")
+        except (ImportError, OSError) as exc:
+            logger.warning(f"[惠惠] 读取立绘失败：{exc}")
+            png = None
+        if png:
+            yield event.chain_result([Comp.Image.fromBase64(base64.b64encode(png).decode())])
+        else:
+            yield event.plain_result("这张立绘暂时无法读取，可以用「惠惠详情 #编号」查看档案。")
+
     @filter.regex(r"^惠惠档案")
     async def megumi_archive(self, event: AstrMessageEvent):
         """惠惠档案 变体名：按强化到过的最高等级解锁设定"""
@@ -431,11 +462,11 @@ class MegumiAdventure(Star):
             try:
                 from .core import mapimg  # Pillow 是 AstrBot 自带依赖；放在这里导入，万一缺失也不影响其他指令
 
-                out = self.data_dir / "map_cache" / f"{gid}_{uid}.png"
-                path, named = await asyncio.to_thread(mapimg.render, reply.data, out, self.data_dir.parent.parent)
+                with self.timings.measure("出图"):
+                    map_data, named = await asyncio.to_thread(mapimg.render_bytes, reply.data, self.data_dir.parent.parent)
                 yield event.chain_result([
                     Comp.At(qq=event.get_sender_id()),
-                    Comp.Image.fromBase64(base64.b64encode(path.read_bytes()).decode()),
+                    Comp.Image.fromBase64(base64.b64encode(map_data).decode()),
                     Comp.Plain(mapimg.legend(reply.data, named)),
                 ])
                 return
@@ -691,7 +722,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^惠惠管理(\s+.*)?$")
     async def megumi_admin(self, event: AstrMessageEvent):
-        """惠惠管理 开启|关闭|状态|统计|测速|自检|备份|流水|发放次数|发放结晶|重置次数|删除"""
+        """惠惠管理 开启|关闭|状态|统计|测速|玩家|概率模拟|性能|自检|备份|流水|发放次数|发放结晶|重置次数|删除"""
         gid = str(event.get_group_id() or "")
         if not gid:
             return
@@ -705,7 +736,33 @@ class MegumiAdventure(Star):
         action = args[0] if args else "状态"
         targets = self._targets(event)
 
-        if action == "开启":
+        if action in ("玩家", "概率模拟", "性能") and not enabled:
+            return
+        if action == "玩家":
+            if len(args) != 1 or len(targets) != 1:
+                yield event.plain_result("用法：惠惠管理 玩家 @某人")
+                return
+            yield await self._reply(event, await self._call(self.svc.player_report, gid, targets[0]))
+        elif action == "概率模拟":
+            n = commands.count(" ".join(args[1:]), default=10000, maximum=diagnostics.MAX_TRIALS)
+            if not n or targets:
+                yield event.plain_result("用法：惠惠管理 概率模拟 [1~100000]")
+                return
+            if self._simulation.locked():
+                yield event.plain_result("已有模拟正在运行，请稍后再试。")
+                return
+            async with self._simulation:
+                result = await asyncio.to_thread(diagnostics.simulate, self.svc.settings, self.templates,
+                                                 self._now().date(), n)
+            yield event.plain_result(result)
+        elif action == "性能":
+            if not event.is_admin():
+                yield event.plain_result("只有 AstrBot 管理员可以查看全局性能。")
+            elif len(args) != 1 or targets:
+                yield event.plain_result("用法：惠惠管理 性能")
+            else:
+                yield event.plain_result(self.timings.report(self.data_dir / "megumi.db"))
+        elif action == "开启":
             if enabled:
                 yield event.plain_result("本群已经开启惠惠大陆大冒险。")
                 return
@@ -799,7 +856,7 @@ class MegumiAdventure(Star):
         else:
             yield event.plain_result(
                 "用法：惠惠管理 开启 | 关闭 | 状态 | 统计 | 测速 | 更新公告 [版本号] | 发放次数 N @某人 | 发放结晶 N @某人"
-                " | 重置次数 @某人 | 删除 #编号 | 流水 @某人 | 自检 | 备份")
+                " | 重置次数 @某人 | 删除 #编号 | 玩家 @某人 | 流水 @某人 | 概率模拟 [次数] | 性能 | 自检 | 备份")
 
     # ---------- 后台维护 ----------
 

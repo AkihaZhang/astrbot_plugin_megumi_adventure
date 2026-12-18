@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import math
 import random
 import time
 from collections import deque
@@ -16,7 +15,8 @@ from datetime import date, datetime
 from functools import wraps
 from typing import Any
 
-from . import academy, collection as inventory
+from . import academy, collection as inventory, duel as battles
+from .config import Settings
 from .boss import WorldBoss
 from .legacy import OLD_TITLES
 from .commands import MAX_EXCHANGE, MAX_GRANT, MAX_MULTI
@@ -38,12 +38,7 @@ LEVELS_BY_RANK = dict(enumerate(LEVELS))
 # 已经强化到 SSS 后再抽到同一变体转化的结晶；分解时按 ×(强化等级+1) 返还
 CRYSTAL_VALUE = {"R": 3, "SR": 8, "SSR": 25, "UR": 50}
 REROLL_COST = {"R": 3, "SR": 8, "SSR": 20, "UR": 40}
-DUEL_TIER_POWER = {"R": 0, "SR": 3, "SSR": 6, "UR": 10}
 WISH_COST = {"R": ("wish_cost_r", 10), "SR": ("wish_cost_sr", 20), "SSR": ("wish_cost_ssr", 200)}
-# 性格克制环：每个性格克制下一个，最后一个克制第一个
-COUNTER_RING = ["中二", "高冷", "毒舌", "害羞", "话痨", "慵懒", "热血", "认真",
-                "腹黑", "天然呆", "迷糊", "路痴", "吃货", "元气", "傲娇", "平庸"]
-
 
 @dataclass(frozen=True)
 class DrawBatch:
@@ -132,6 +127,7 @@ class MegumiService:
         self.db = storage
         self.t = templates
         self._cfg = cfg
+        self.settings = Settings(cfg)
         self.economy = Economy(storage, now_fn)
         self.now = self.economy.now
         self.mono = mono_fn
@@ -143,7 +139,7 @@ class MegumiService:
         self.growth = Growth(storage, self.economy, self.gcfg, self.dialogue)
         self.lab = Research(storage, self.rcfg, self._give_researcher, self.growth.xp)
         self.business = Town(storage, self.economy, self.rules, self.growth)
-        self.world = WorldBoss(storage, self.economy, templates, self._group_cfg)
+        self.world = WorldBoss(storage, self.economy, templates, self.settings.group)
         self.catalog = Tavern(storage, templates, self.tcfg)
         self._last_draw: dict[tuple[str, str], float] = {}
         self._group_hits: dict[str, deque] = {}
@@ -152,32 +148,11 @@ class MegumiService:
 
     # ---------- 工具 ----------
 
-    def cfg_int(self, key: str, default: int) -> int:
-        try:
-            return int(self._cfg(key, default))
-        except (TypeError, ValueError):
-            return default
-
-    def cfg_float(self, key: str, default: float) -> float:
-        try:
-            return float(self._cfg(key, default))
-        except (TypeError, ValueError):
-            return default
-
     def today(self) -> str:
         return self.now().date().isoformat()
 
     def engine(self) -> GachaEngine:
-        return GachaEngine(
-            self.t,
-            weights={"R": self.cfg_float("rate_r", 83.5), "SR": self.cfg_float("rate_sr", 15),
-                     "SSR": self.cfg_float("rate_ssr", 1.5)},
-            pity_threshold=self.cfg_int("pity_threshold", 80),
-            festival_rate=self.cfg_float("festival_rate", 50) / 100,
-            enable_festival=bool(self._cfg("enable_festival", True)),
-            hidden_rate=self.cfg_float("hidden_rate", 0.2) / 100,
-            rng=self.rng,
-        )
+        return self.settings.engine(self.t, self.rng)
 
     def sync_tiers(self) -> int:
         """启动时调用：按 templates.json 同步每只惠惠的稀有度（改了分档也不用迁移数据）。"""
@@ -214,13 +189,13 @@ class MegumiService:
     def _gate(self, gid: str, uid: str) -> Reply | None:
         """全群限速和个人冷却。只检查，不记录。"""
         now_m = self.mono()
-        rate = self.cfg_int("group_rate_per_minute", 20)
+        rate = self.settings.integer("group_rate_per_minute", 20)
         hits = self._group_hits.setdefault(gid, deque())
         while hits and now_m - hits[0] > 60:
             hits.popleft()
         if rate > 0 and len(hits) >= rate:
             return msg("惠惠们忙不过来了，大家稍等一分钟再出发吧。")
-        cooldown = self.cfg_int("cooldown_seconds", 10)
+        cooldown = self.settings.integer("cooldown_seconds", 10)
         last = self._last_draw.get((gid, uid))
         if cooldown > 0 and last is not None and now_m - last < cooldown:
             return msg(f"惠惠们还在休息，{int(cooldown - (now_m - last)) + 1} 秒后再来吧。")
@@ -232,7 +207,7 @@ class MegumiService:
         self._last_draw[(gid, uid)] = now_m
 
     def _out_of_draws(self, daily: int, p: dict) -> Reply:
-        cost = self.cfg_int("exchange_cost", 5)
+        cost = self.settings.integer("exchange_cost", 5)
         hint = f"\n你有 {p['crystals']} 个惠惠结晶，可以发送「惠惠兑换」换次数。" if p["crystals"] >= cost else ""
         return msg(f"今天的 {daily} 次冒险已经用完了，明天再来吧！{hint}")
 
@@ -282,7 +257,7 @@ class MegumiService:
         fest = self.t.active_festival(today_d) if eng.enable_festival else None
         fest_key = fest.period_key(today_d) if fest else ""
         fest_pity = p["fest_pity"] if p["fest_key"] == fest_key else 0
-        fest_limit = self.cfg_int("festival_pity", 15)
+        fest_limit = self.settings.integer("festival_pity", 15)
         force_fest = bool(fest) and fest_limit > 0 and fest_pity + 1 >= fest_limit and wish is None
         drawn = eng.draw(p["pity"], today_d, wish=wish, force_festival=force_fest, min_tier=min_tier)
         got = self._acquire(gid, uid, drawn, today, eng)
@@ -349,7 +324,7 @@ class MegumiService:
             return self._out_of_draws(batch.daily, p)
         if avail is not None and avail < n:
             if strict:
-                cost = self.cfg_int("exchange_cost", 5)
+                cost = self.settings.integer("exchange_cost", 5)
                 return msg(f"十连需要 {n} 次冒险，你现在只有 {avail} 次。\n"
                            f"可以先「惠惠兑换 {n - avail}」（{cost} 结晶/次）补足，或者发送「惠惠连抽」把这 {avail} 次抽完。")
             n = avail
@@ -443,7 +418,7 @@ class MegumiService:
         if not bool(self._cfg("daily_tasks", True)) or n <= 0:
             return []
         lines = self.progress.advance(gid, uid, today or self.today(), kind, n,
-                                      self.cfg_int("task_reward", 3), self.cfg_int("task_bonus", 5))
+                                      self.settings.integer("task_reward", 3), self.settings.integer("task_bonus", 5))
         if lines:
             self.growth.xp(gid, uid, 5)
         return lines
@@ -453,8 +428,8 @@ class MegumiService:
             return msg("每日任务没有开启。")
         p = self.db.get_player(gid, uid, self.today())
         done = set(filter(None, p["task_done"].split(",")))
-        reward = self.cfg_int("task_reward", 3)
-        bonus = self.cfg_int("task_bonus", 5)
+        reward = self.settings.integer("task_reward", 3)
+        bonus = self.settings.integer("task_bonus", 5)
         lines = [f"{name} 的每日任务（每项 {reward} 结晶，全部完成再 +{bonus}）", "━━━━━━━━━━"]
         for key, label, goal, field_name in DAILY_TASKS:
             mark = "✅" if key in done else "⬜"
@@ -476,6 +451,30 @@ class MegumiService:
         return random.Random(f"{gid}-{day or self.today()}").choice(pool)
 
     # ---------- 管理统计 ----------
+
+    def player_report(self, gid: str, uid: str) -> Reply:
+        if not self.db.has_player(gid, uid):
+            return msg("本群没有这位玩家的记录。")
+        profile = self.profile(gid, uid)
+        today = self.today()
+        p = self.db.get_player(gid, uid, today)
+        balance = self.db.ledger_page(gid, uid, today, 1)
+        rows = self.db.list_user(gid, uid, limit=0)
+        now_ts = int(self.now().timestamp())
+        work = [f"#{r['id']} {r['result'].variant} · {self._activity_label(r, now_ts)}"
+                for r in rows if r["status"] != "idle"]
+        profile.data["kicker"] = "本群玩家记录"
+        profile.data["sections"].extend([
+            ("今日记录", [
+                f"结晶收入 +{balance['income']} · 支出 {balance['spent']} · 许愿 {p['wish'] or '无'}",
+                f"冒险 {p['today_count']} 次 · 兑换 {p['exchange_count']} 次 · 主动对决 {p['duel_count']} 次",
+                f"共建 {'已完成' if p['cobuild_date'] == today else '未完成'} · 共研 "
+                f"{'已完成' if p['research_date'] == today else '未完成'} · 成就 {len(self.db.achievements(gid, uid))} 项",
+            ]),
+            (f"在外伙伴 {len(work)} 只", work[:10] + (["仅显示前 10 只"] if len(work) > 10 else []) or ["全部空闲"]),
+        ])
+        profile.data["foot"] = "惠惠管理 流水 @某人 · 查看本群结晶变动"
+        return profile
 
     def stats(self, gid: str) -> Reply:
         today = self.today()
@@ -586,13 +585,14 @@ class MegumiService:
         counts = self.db.count_by_tier(gid, uid)
         daily = self.daily_limit(gid)
         left = f"{max(0, daily - p['today_count'])}/{daily}" if daily > 0 else "不限"
-        pity = guarantee_left(self.cfg_int("pity_threshold", 80), p["pity"])
+        pity = guarantee_left(self.settings.integer("pity_threshold", 80), p["pity"])
         points = next((r["points"] for r in self.db.domain_contrib(gid) if r["user_id"] == uid), 0)
         titles = self.growth.titles(gid, uid, p["experience"])
         title = f"【{p['title']}】" if p["title"] else ""
         owner = name or self.db.player_name(gid, uid)
         caption, pct = progress(p["experience"])
         return Reply("profile", {
+            "portrait_name": best["result"].variant if best else "",
             "kicker": "惠惠大陆 · 冒险者主页", "name": f"{title}{owner}", "top": "UR",
             "caption": caption, "pct": pct, "news": [],
             "sections": [
@@ -668,16 +668,16 @@ class MegumiService:
         p = self.db.get_player(gid, uid, today)
         daily = self.daily_limit(gid)
         ex_max = self.exchange_limit(gid)
-        pity = self.cfg_int("pity_threshold", 80)
+        pity = self.settings.integer("pity_threshold", 80)
         dispatching = self.db.list_user(gid, uid, limit=0, status="dispatch")
         return Reply("bag", {
             "owner": name, "title": p["title"], "crystals": p["crystals"],
             "remaining": max(0, daily - p["today_count"]) if daily > 0 else None,
             "bonus": p["bonus_draws"], "wish": p["wish"],
             "exchange": f"{p['exchange_count']}/{ex_max}" if ex_max > 0 else f"{p['exchange_count']}/不限",
-            "exchange_cost": self.cfg_int("exchange_cost", 5),
-            "duel": f"{p['duel_count']}/{self.cfg_int('duel_daily', 3)}",
-            "dispatch": f"{len(dispatching)}/{self.cfg_int('dispatch_max', 2)}",
+            "exchange_cost": self.settings.integer("exchange_cost", 5),
+            "duel": f"{p['duel_count']}/{self.settings.integer('duel_daily', 3)}",
+            "dispatch": f"{len(dispatching)}/{self.settings.integer('dispatch_max', 2)}",
             "pity_left": guarantee_left(pity, p["pity"]),
             "explore": f"{len(self.t.unlocked_regions(p['dispatch_success']))}/{len(self.t.regions)}",
             "cobuild": self._cobuild_hint(gid, uid, p["cobuild_date"] == today),
@@ -713,10 +713,10 @@ class MegumiService:
         r: DrawResult = row["result"]
         if self._is_reward(r.variant):
             return msg(f"{r.variant}是惠惠领域送给大家的伙伴，不能分解。")
-        lock = self.cfg_float("gift_lock_days", 7) * 86400
+        lock = self.settings.number("gift_lock_days", 7) * 86400
         left = int(row.get("gifted_at", 0) + lock - self.now().timestamp())
         if row.get("gifted_at") and left > 0:
-            return msg(f"#{draw_id} 是别人送你的惠惠，收到后要过 {self.cfg_float('gift_lock_days', 7):g} 天才能分解"
+            return msg(f"#{draw_id} 是别人送你的惠惠，收到后要过 {self.settings.number('gift_lock_days', 7):g} 天才能分解"
                        f"（还剩 {fmt_left(left)}）。")
         value = CRYSTAL_VALUE.get(r.tier, 3) * (r.rank + 1)
         if (r.tier_rank >= TIER_RANK["SSR"] or r.rank >= LEVEL_RANK["SS"]) and not confirmed:
@@ -733,7 +733,7 @@ class MegumiService:
             return msg(f"兑换次数应为 1~{MAX_EXCHANGE}。")
         today = self.today()
         p = self.db.get_player(gid, uid, today)
-        cost = self.cfg_int("exchange_cost", 5)
+        cost = self.settings.integer("exchange_cost", 5)
         ex_max = self.exchange_limit(gid)
         if ex_max > 0 and p["exchange_count"] + n > ex_max:
             left = max(0, ex_max - p["exchange_count"])
@@ -791,9 +791,9 @@ class MegumiService:
             return msg(f"{v.name}只在惠惠酒馆出没，不能许愿。发送「惠惠酒馆」看看今天她在不在吧。")
         off_season = v.festival is not None and v not in self.t.active_festival_variants(self.now().date())
         key, default = WISH_COST.get(v.tier, WISH_COST["SSR"])
-        cost = self.cfg_int(key, default)
+        cost = self.settings.integer(key, default)
         if off_season:
-            cost = max(cost, self.cfg_int("wish_cost_offseason", 200))
+            cost = max(cost, self.settings.integer("wish_cost_offseason", 200))
         discount = min(100.0, self.domain_bonus(gid, "wish_discount_pct"))
         if discount:
             cost = max(0, round(cost * (1 - discount / 100)))
@@ -833,22 +833,29 @@ class MegumiService:
             lines.append(f"🌾 今日丰收日：【{ev.name}】，派去那里结晶翻倍")
         return msg("\n".join(lines))
 
-    def dispatch_status(self, gid: str, uid: str) -> Reply:
-        busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
-        if not busy:
-            return msg("没有正在冒险的惠惠。发送「惠惠派遣推荐」看看去哪儿。")
+    def _dispatch_locations(self, gid: str, uid: str) -> list[dict]:
         now = int(self.now().timestamp())
-        lines = [f"派遣状态 · {len(busy)}/{self.cfg_int('dispatch_max', 2)}"]
+        busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
+        locations = []
         for row in sorted(busy, key=lambda r: r["dispatch_end"]):
             region = self.t.region(row["dispatch_region"] or "north_gate")
             left = row["dispatch_end"] - now
             state = f"剩 {fmt_left(left)}" if left > 0 else "待收获"
-            lines.append(f"#{row['id']} {row['result'].variant} · {region.name if region else '未知区域'} · {state}")
+            text = f"#{row['id']} {row['result'].variant} · {region.name if region else '未知区域'} · {state}"
+            locations.append({"key": region.key if region else "", "ready": left <= 0, "text": text})
+        return locations
+
+    def dispatch_status(self, gid: str, uid: str) -> Reply:
+        locations = self._dispatch_locations(gid, uid)
+        if not locations:
+            return msg("没有正在冒险的惠惠。发送「惠惠派遣推荐」看看去哪儿。")
+        lines = [f"派遣状态 · {len(locations)}/{self.settings.integer('dispatch_max', 2)}"]
+        lines.extend(item["text"] for item in locations)
         return msg("\n".join(lines + ["惠惠收获 / 惠惠一键收获 再派遣"]))
 
     @atomic
     def plan_dispatch(self, gid: str, uid: str, send: bool = False) -> Reply:
-        slots = self.cfg_int("dispatch_max", 2) - len(self.db.list_user(gid, uid, limit=0, status="dispatch"))
+        slots = self.settings.integer("dispatch_max", 2) - len(self.db.list_user(gid, uid, limit=0, status="dispatch"))
         if slots <= 0:
             return msg("派遣名额已满。发送「惠惠派遣状态」查看归来时间。")
         p = self.db.get_player(gid, uid, self.today())
@@ -858,7 +865,7 @@ class MegumiService:
             self.t.unlocked_regions(p["dispatch_success"]), slots,
             lambda card, area, extra=0: self.dispatch_rate(card, area, bonus + extra),
             1 + self.domain_bonus(gid, "dispatch_crystal_pct") / 100,
-            self.event_region(gid), self.cfg_float("harvest_day_mult", 2),
+            self.event_region(gid), self.settings.number("harvest_day_mult", 2),
             skills=self.growth.expedition,
         )
         if not routes:
@@ -889,12 +896,12 @@ class MegumiService:
                            f"（你现在 {p['dispatch_success']} 次）。")
         else:
             region = self._default_region(r, unlocked)
-        limit = self.cfg_int("dispatch_max", 2)
+        limit = self.settings.integer("dispatch_max", 2)
         busy = self.db.list_user(gid, uid, limit=0, status="dispatch")
         if len(busy) >= limit:
             return msg(f"最多同时派遣 {limit} 只惠惠，先发送「惠惠收获」领取已归来的吧。")
         skill = self.growth.expedition(row)
-        hours = max(0.1, self.cfg_float("dispatch_hours", 4)) * skill.duration
+        hours = max(0.1, self.settings.number("dispatch_hours", 4)) * skill.duration
         now = self.now()
         end = int(now.timestamp() + hours * 3600)
         ev = self.event_region(gid)
@@ -916,7 +923,7 @@ class MegumiService:
                     + (f"（惠惠训练场 +{train:g}%）" if train else "")
                     + f"，奖励 ×{region.mult:g}。归来后发送「惠惠收获」领取。")
             if is_event:
-                text += f"\n🌾 今天是【{region.name}】的丰收日，这次冒险成功的结晶 ×{self.cfg_float('harvest_day_mult', 2):g}！"
+                text += f"\n🌾 今天是【{region.name}】的丰收日，这次冒险成功的结晶 ×{self.settings.number('harvest_day_mult', 2):g}！"
             elif ev and ev in unlocked:
                 text += f"\n🌾 提示：今天的丰收日是【{ev.name}】，派去那里结晶翻倍。"
         lines = self.task_progress(gid, uid, "dispatch", 1)
@@ -956,8 +963,8 @@ class MegumiService:
         before = {x.key for x in self.t.unlocked_regions(p["dispatch_success"])}
         crystals = draws = successes = 0
         events, finds, news = [], [], []
-        pole_rate = self.cfg_float("pole_hidden_rate", 1) / 100
-        find_rate = self.cfg_float("dispatch_find_rate", 10) / 100
+        pole_rate = self.settings.number("pole_hidden_rate", 1) / 100
+        find_rate = self.settings.number("dispatch_find_rate", 10) / 100
         rate_bonus = self.domain_bonus(gid, "dispatch_rate_pct") / 100
         crystal_bonus = 1 + self.domain_bonus(gid, "dispatch_crystal_pct") / 100
         for row in ready:
@@ -972,7 +979,7 @@ class MegumiService:
             mult = (region.mult if region else 1.0) * crystal_bonus * skill.crystals
             harvest = success and bool(row.get("dispatch_event"))
             if harvest:
-                mult *= self.cfg_float("harvest_day_mult", 2)
+                mult *= self.settings.number("harvest_day_mult", 2)
             gain = reward(r, self.rng.randint(3, 8), mult) if success else 1
             extra = 1 if success and self.rng.random() < 0.15 else 0
             crystals += gain
@@ -1024,8 +1031,8 @@ class MegumiService:
 
     def _find_variant(self, region: Region | None, gid: str = "") -> Variant | None:
         """派遣带回的惠惠：稀有度按抽卡的权重，这个稀有度里有以这里为故乡的惠惠就从她们里面挑。"""
-        weights = {"R": self.cfg_float("rate_r", 83.5), "SR": self.cfg_float("rate_sr", 15),
-                   "SSR": self.cfg_float("rate_ssr", 1.5)}
+        weights = {"R": self.settings.number("rate_r", 83.5), "SR": self.settings.number("rate_sr", 15),
+                   "SSR": self.settings.number("rate_ssr", 1.5)}
         if gid and self.domain_on():
             weights = dispatch_weights(weights, self.db.technologies(gid))
         tiers = [t for t, w in weights.items() if w > 0 and any(v.tier == t for v in self.t.variants)]
@@ -1048,12 +1055,17 @@ class MegumiService:
                 "key": r.key, "name": r.name, "focus": r.focus, "mult": r.mult, "unlock": r.unlock,
                 "open": r.unlock <= succ, "x": r.x, "y": r.y, "homes": homes.get(r.name, []),
             })
+        locations = self._dispatch_locations(gid, uid)
         ev = self.event_region(gid)
         for r in regions:
+            here = [item for item in locations if item["key"] == r["key"]]
+            r["visitors"] = len(here)
+            r["ready"] = sum(item["ready"] for item in here)
             r["event"] = bool(ev and r["key"] == ev.key)
         locked = [r for r in regions if not r["open"]]
         nxt = min(locked, key=lambda r: r["unlock"]) if locked else None
         return Reply("map", {
+            "dispatches": [item["text"] for item in locations],
             "owner": name, "success": succ, "regions": regions,
             "open_count": len(regions) - len(locked), "total": len(regions),
             "next": {"name": nxt["name"], "need": nxt["unlock"] - succ} if nxt else None,
@@ -1067,9 +1079,7 @@ class MegumiService:
 
     # ---------- 对决 ----------
 
-    @staticmethod
-    def base_power(r: DrawResult) -> int:
-        return r.stat_total + DUEL_TIER_POWER.get(r.tier, 0)
+    base_power = staticmethod(battles.base_power)
 
     def _strongest(self, gid: str, uid: str) -> dict | None:
         rows = self.db.list_user(gid, uid, limit=0, status="idle")
@@ -1081,7 +1091,7 @@ class MegumiService:
             return msg("不能和自己对决。")
         today = self.today()
         p = self.db.get_player(gid, uid, today)
-        limit = self.cfg_int("duel_daily", 3)
+        limit = self.settings.integer("duel_daily", 3)
         if limit > 0 and p["duel_count"] >= limit:
             return msg(f"今天的 {limit} 次对决已经用完了。")
         if self.db.dueled_today(gid, uid, target, today):
@@ -1100,39 +1110,16 @@ class MegumiService:
             return msg(f"{target_name} 还没有能出战的惠惠。")
 
         a, b = mine["result"], theirs["result"]
-        sides = []
-        for me, other in ((a, b), (b, a)):
-            notes, power = [], self.base_power(me)
-            roll = self.rng.randint(0, 8)
-            power += roll
-            if me.personality and other.personality and me.personality in COUNTER_RING:
-                i = COUNTER_RING.index(me.personality)
-                if COUNTER_RING[(i + 1) % len(COUNTER_RING)] == other.personality:
-                    power += 4
-                    notes.append(f"性格克制（{me.personality} 克 {other.personality}）+4")
-            if me.burst and self.rng.random() < me.burst / 200:
-                power += 8
-                notes.append("潜能暴击 +8")
-            sides.append({"power": power, "notes": notes})
-
-        win = self.cfg_int("duel_reward", 3)
-        # 对手基础战力不到自己的 70% 时，赢了也没有奖励（防止拿小号刷结晶）
-        bully = self.base_power(b) < self.base_power(a) * self.cfg_float("duel_weak_ratio", 0.7)
-        if sides[0]["power"] > sides[1]["power"] and bully:
-            win_attacker = 0
-        else:
-            win_attacker = win
-        if sides[0]["power"] == sides[1]["power"]:
-            winner = None
+        sides, winner, bully = battles.resolve(a, b, self.rng, self.settings.number("duel_weak_ratio", 0.7))
+        win = 0 if bully else self.settings.integer("duel_reward", 3)
+        if winner is None:
             self.economy.change(gid, uid, 1, "对决平手")
             self.economy.change(gid, target, 1, "对决平手")
-        elif sides[0]["power"] > sides[1]["power"]:
-            winner = "attacker"
-            if win_attacker:  # 碾压弱小的胜利不给结晶，也不计入「决斗者」成就的胜场
-                self.economy.change(gid, uid, win_attacker, "对决获胜")
+        elif winner == "attacker":
+            if win:
+                self.economy.change(gid, uid, win, "对决获胜")
                 self.db.update_player(gid, uid, duel_wins=p["duel_wins"] + 1)
         else:
-            winner = "defender"
             self.economy.change(gid, target, win, "对决获胜")
             tp = self.db.get_player(gid, target, today)
             self.db.update_player(gid, target, duel_wins=tp["duel_wins"] + 1)
@@ -1144,13 +1131,13 @@ class MegumiService:
         elif winner == "defender":
             self.check_achievements(gid, target)
         # 碾压弱小的对决不计入每日任务（和不给结晶、不计胜场一致）
-        task_lines = [] if (bully and winner == "attacker") else self.task_progress(gid, uid, "duel", 1)
+        task_lines = [] if bully else self.task_progress(gid, uid, "duel", 1)
         return Reply("duel", {
             "tasks": task_lines,
             "attacker": dict(self._brief(mine), owner=name, **sides[0]),
             "defender": dict(self._brief(theirs), owner=target_name, **sides[1]),
-            "winner": winner, "reward": win_attacker if winner == "attacker" else win,
-            "bully": bully and winner == "attacker", "achievements": achs,
+            "winner": winner, "reward": win,
+            "bully": bully, "achievements": achs,
         }, mention=[target])
 
     # ---------- 赠送 ----------
@@ -1161,7 +1148,7 @@ class MegumiService:
             return msg("不能送给自己。")
         today = self.today()
         p = self.db.get_player(gid, uid, today)
-        limit = self.cfg_int("gift_daily", 3)
+        limit = self.settings.integer("gift_daily", 3)
         if limit > 0 and p["gift_count"] >= limit:
             return msg(f"每天最多赠送 {limit} 次，明天再送吧。")
         row, err = self._own_idle(gid, uid, draw_id, "赠送", require_unlocked=True)
@@ -1177,7 +1164,7 @@ class MegumiService:
         self.db.update_player(gid, target)  # 确保对方有记录
         self.check_achievements(gid, target)
         reply = msg(f"你把 #{draw_id} {r.variant}（{r.tier} · 强化 {r.level}）送给了 {self.db.player_name(gid, target)}。"
-                    f"收到的惠惠 {self.cfg_float('gift_lock_days', 7):g} 天内不能分解。")
+                    f"收到的惠惠 {self.settings.number('gift_lock_days', 7):g} 天内不能分解。")
         reply.mention = [target]
         return reply
 
@@ -1185,28 +1172,17 @@ class MegumiService:
 
     def dcfg(self, key: str, default):
         """读 WebUI「惠惠共建」分组里的配置，类型跟默认值一致。"""
-        return self._group_cfg("domain", key, default)
+        return self.settings.group("domain", key, default)
 
     def gcfg(self, key: str, default):
-        return self._group_cfg("growth", key, default)
+        return self.settings.group("growth", key, default)
 
     def rcfg(self, key: str, default):
-        return self._group_cfg("research", key, default)
+        return self.settings.group("research", key, default)
 
     def tcfg(self, key: str, default):
         """读 WebUI「惠惠酒馆」分组里的配置，类型跟默认值一致。"""
-        return self._group_cfg("tavern", key, default)
-
-    def _group_cfg(self, group: str, key: str, default):
-        d = self._cfg(group, None)
-        v = d.get(key) if isinstance(d, dict) else None
-        if v is None or v == "":
-            return default
-        try:
-            value = type(default)(v)
-            return default if isinstance(value, float) and not math.isfinite(value) else value
-        except (TypeError, ValueError, OverflowError):
-            return default
+        return self.settings.group("tavern", key, default)
 
     def domain_on(self) -> bool:
         return bool(self.dcfg("enable", True))
@@ -1221,12 +1197,12 @@ class MegumiService:
 
     def exchange_limit(self, gid: str) -> int:
         """每日兑换上限（含惠惠收集器的加成）；0 表示不限。"""
-        ex_max = self.cfg_int("exchange_daily_max", 5)
+        ex_max = self.settings.integer("exchange_daily_max", 5)
         return ex_max + int(self.domain_bonus(gid, "exchange_daily")) if ex_max > 0 else ex_max
 
     def daily_limit(self, gid: str) -> int:
         """每日次数（含惠惠神社的加成）；0 表示不限。"""
-        daily = self.cfg_int("daily_limit", 10)
+        daily = self.settings.integer("daily_limit", 10)
         return daily + int(self.domain_bonus(gid, "daily_draws")) if daily > 0 else daily
 
     def builder_rate(self, r: DrawResult) -> float:

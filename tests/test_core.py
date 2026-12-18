@@ -145,8 +145,10 @@ class GachaTest(unittest.TestCase):
                 self.assertIn(k, ("力量", "智力", "体力", "速度", "魅力"), v.name)
                 self.assertTrue(-2 <= n <= 3, f"{v.name} {k} {n}")
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("docs/guide.md#变体稀有度与属性倾向", readme)
+        guide = (ROOT / "docs" / "guide.md").read_text(encoding="utf-8")
         for v in T.variants + T.all_festival_variants():
-            self.assertIn(f"| {v.name}", readme, "README 属性表缺少变体")
+            self.assertIn(f"| {v.name}", guide, "游戏手册属性表缺少变体")
 
     def test_negative_bonus_clamped(self):
         sword = T.find("剑士")

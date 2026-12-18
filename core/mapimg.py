@@ -1,18 +1,20 @@
 """惠惠地图：在本地用 Pillow 把区域标记画到地图上。
 
-不走远端文转图服务（那张大图要渲染二十多秒），本地画图几十毫秒就好。
+不走远端文转图服务（那张大图要渲染二十多秒），直接生成可发送的地图。
 优先用插件自带的思源黑体子集；万一字体文件丢了再找系统字体，都没有时画编号圆点，配合文字图例。
 """
 
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .gacha import MAP_H, MAP_W
+
 RES = Path(__file__).resolve().parent.parent / "resources"
 MAP_PATH = RES / "map.png"
-SCALE = 1.4  # 放大一点，QQ 里看得清
 FONT_CANDIDATES = [
     str(RES / "fonts" / "NotoSansSC-Subset-Bold.ttf"),
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
@@ -28,12 +30,10 @@ FONT_CANDIDATES = [
     "/Library/Fonts/Arial Unicode.ttf",
 ]
 
-GOLD = (244, 198, 86)
-GOLD_TEXT = (42, 26, 16)
-LOCK = (30, 24, 36)
-LOCK_TEXT = (230, 224, 236)
-EVENT = (120, 210, 120)
-EVENT_TEXT = (20, 50, 20)
+INK = (31, 40, 53)
+PAPER = (255, 253, 238)
+GOLD = (255, 217, 125)
+LIGHT = (221, 229, 236)
 
 
 def _extra_fonts(data_dir: Path | None) -> list[str]:
@@ -70,46 +70,56 @@ def ordered(regions: list[dict]) -> list[dict]:
     return sorted(regions, key=lambda r: r["unlock"])
 
 
-def render(data: dict, out_path: str | Path, data_dir: Path | None = None) -> tuple[Path, bool]:
-    """画地图。返回 (图片路径, 是否用了中文字体)。data 是 service.world_map 的数据。"""
-    base = Image.open(MAP_PATH).convert("RGB")
-    w, h = base.size
-    img = base.resize((int(w * SCALE), int(h * SCALE)), Image.NEAREST)
+def render_bytes(data: dict, data_dir: Path | None = None, *, encoding="JPEG") -> tuple[bytes, bool]:
+    """直接生成消息图片，避免并发查询同一张地图时读到写了一半的缓存。"""
+    with Image.open(MAP_PATH) as base:
+        img = base.convert("RGB")
+    w, h = img.size
     draw = ImageDraw.Draw(img, "RGBA")
-    font = find_cjk_font(int(15 * SCALE), data_dir)
-    regions = ordered(data["regions"])
-
-    for i, r in enumerate(regions, start=1):
-        x, y = r["x"] * SCALE, r["y"] * SCALE
-        bg, fg = (GOLD, GOLD_TEXT) if r["open"] else (LOCK, LOCK_TEXT)
-        if r.get("event"):
-            bg, fg = EVENT, EVENT_TEXT
+    font = find_cjk_font(33, data_dir)
+    small = find_cjk_font(22, data_dir) or font or _digit_font(17)
+    for i, region in enumerate(ordered(data["regions"]), start=1):
+        x = round(region["x"] * w / MAP_W)
+        y = round(region["y"] * h / MAP_H)
+        opened = region["open"]
         if font:
-            label = r["name"] if r["open"] else f"{r['name']} · {r['unlock']}"
-            if r.get("event"):
-                label += " · 丰收日"
-            box = draw.textbbox((0, 0), label, font=font)
-            tw, th = box[2] - box[0], box[3] - box[1]
-            pad_x, pad_y = 9, 6
-            x0 = min(max(x - tw / 2 - pad_x, 4), img.width - tw - pad_x * 2 - 4)
-            y0 = min(max(y - th / 2 - pad_y, 4), img.height - th - pad_y * 2 - 4)
-            rect = [x0, y0, x0 + tw + pad_x * 2, y0 + th + pad_y * 2]
-            draw.rounded_rectangle([rect[0] + 2, rect[1] + 3, rect[2] + 2, rect[3] + 3], radius=12, fill=(0, 0, 0, 90))
-            draw.rounded_rectangle(rect, radius=12, fill=bg + (235,), outline=(255, 255, 255, 230), width=2)
-            draw.text((x0 + pad_x - box[0], y0 + pad_y - box[1]), label, font=font, fill=fg)
+            title = region["name"].removeprefix("惠惠大陆").removeprefix("惠惠")
+            color = GOLD if region.get("event") else PAPER if opened else LIGHT
+            draw.text((x, y+2), title, font=font, anchor="mm", fill=INK, stroke_width=5, stroke_fill=INK+(140,))
+            draw.text((x, y), title, font=font, anchor="mm", fill=color, stroke_width=3, stroke_fill=INK)
         else:
-            rad = 13 * SCALE / 1.4
-            draw.ellipse([x - rad + 2, y - rad + 3, x + rad + 2, y + rad + 3], fill=(0, 0, 0, 90))
-            draw.ellipse([x - rad, y - rad, x + rad, y + rad], fill=bg + (240,), outline=(255, 255, 255), width=2)
-            dfont = _digit_font(int(14 * SCALE / 1.4))
-            text = str(i)
-            box = draw.textbbox((0, 0), text, font=dfont)
-            draw.text((x - (box[2] - box[0]) / 2 - box[0], y - (box[3] - box[1]) / 2 - box[1]), text, font=dfont, fill=fg)
+            draw.ellipse((x-17, y-17, x+17, y+17), fill=INK, outline=PAPER, width=2)
+            draw.text((x, y), str(i), anchor="mm", font=small, fill=GOLD if opened else PAPER)
 
+        # 解锁、活动、派遣分别占一行，丰收日也可能在还未解锁的区域。
+        badges = []
+        if not opened:
+            badges.append((f"{region['unlock']} 次解锁" if font else str(region["unlock"]), INK, LIGHT))
+        if region.get("event"):
+            badges.append(("丰收日" if font else "+", GOLD, INK))
+        if region.get("visitors"):
+            ready, total = region["ready"], region["visitors"]
+            count = f"{ready}/{total}" if 0 < ready < total else str(total)
+            label = (("待收获" if ready else "派遣中") + " " if font else "") + count
+            badges.append((label, (199, 73, 33) if ready else (34, 99, 169), PAPER))
+        for index, (label, bg, fg) in enumerate(badges):
+            cy = y + 46 + 38 * index
+            half = round(draw.textlength(label, font=small) / 2) + 15
+            draw.rounded_rectangle((x-half, cy-17, x+half, cy+17), radius=15,
+                                   fill=bg+(242,), outline=PAPER+(205,), width=2)
+            draw.text((x, cy-1), label, font=small, anchor="mm", fill=fg)
+
+    buf = BytesIO()
+    img.save(buf, encoding, quality=93)
+    return buf.getvalue(), font is not None
+
+
+def render(data: dict, out_path: str | Path, data_dir: Path | None = None) -> tuple[Path, bool]:
+    png, named = render_bytes(data, data_dir, encoding="PNG")
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_path)  # 像素画存 PNG 比 JPEG 小也清楚；optimize 要多花 100 多毫秒，不开
-    return out_path, font is not None
+    out_path.write_bytes(png)
+    return out_path, named
 
 
 def legend(data: dict, with_names_on_map: bool) -> str:
@@ -121,6 +131,9 @@ def legend(data: dict, with_names_on_map: bool) -> str:
             state = "✅" if r["open"] else f"🔒{r['unlock']}"
             ev = " 🌾丰收日" if r.get("event") else ""
             lines.append(f"{i}. {state} {r['name']}{ev}（看重{r['focus']}，奖励×{r['mult']:g}）")
+    if data.get("dispatches"):
+        lines.append("蓝色为派遣中，橙色表示有伙伴待收获。")
+        lines.extend(data["dispatches"])
     if data.get("event"):
         lines.append(f"🌾 今日丰收日：【{data['event']}】，派遣去那里结晶翻倍")
     if data.get("next"):

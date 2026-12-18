@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import cards
+from . import cards, portraits
 from .service import Reply
 
 FONT_DIR = Path(__file__).resolve().parent.parent / "resources" / "fonts"
@@ -172,6 +172,10 @@ def header_band(p: Painter, y0, y1, ac):
     r = rem(0.9) - 2
     mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1 + r], r, fill=255)
+    # 右侧斜纹和稀有度色带，所有类型的卡片使用同一个页眉。
+    lines = ImageDraw.Draw(band)
+    for x in range(w * 2 // 3, w + h, 32):
+        lines.line(((x, 0), (x - h // 2, h)), fill=mix(ac[0], .09, CARD_TOP), width=3)
     p.im.paste(band, (M + 2, round(y0)), mask)
 
 
@@ -225,13 +229,14 @@ def footer(p: Painter, y, left: str, right: str) -> int:
            corners=(False, False, True, True))
     fs = rem(0.66)
     color = mix(TEXT, 0.5)
+    right = p.fit(right, fs, rem(12))
     right_w = p.width(right, fs)
     p.text(M + rem(1.1), y + h / 2, p.fit(left, fs, W - 2 * M - rem(2.8) - right_w), fs, color, anchor="lm")
     p.text(W - M - rem(1.1), y + h / 2, right, fs, color, anchor="rm")
     return y + h
 
 
-def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None) -> int:
+def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None, image=None, maxed=False) -> int:
     """卡片头：稀有度徽章 + 小字 + 大标题 + 标签。返回下一块的起始 y。"""
     pad_top, pad_x = rem(1.0), rem(1.1)
     x = M + pad_x
@@ -242,12 +247,24 @@ def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None) ->
     body_h = max(rem(3.6) if has_badge else 0, lines_h)
     y1 = y + pad_top + body_h + rem(0.9)
     header_band(p, y + 3, y1, ac)
+    if image:
+        portrait_box(p, image, W - M - pad_x - rem(3.6), round(y + pad_top + (body_h-rem(3.6))/2),
+                     rem(3.6), ac)
+    elif maxed:
+        # 三枚金色菱形只出现在满强化卡上，不遮挡羁绊边框。
+        cy = y + pad_top + body_h / 2
+        for i, radius in enumerate((13, 22, 13)):
+            cx = W - M - pad_x - 98 + i*42
+            if not p.dry:
+                p.d.polygon([(cx, cy-radius*1.5), (cx+radius, cy), (cx, cy+radius*1.5), (cx-radius, cy)],
+                            fill=GOLD, outline=(255, 230, 172), width=3)
     if has_badge:
         badge(p, x, y + pad_top + (body_h - rem(3.6)) / 2, rarity)
     ty = y + pad_top + (body_h - lines_h) / 2
-    p.text(text_x, ty, kicker, kicker_fs, mix(TEXT, 0.62))
+    room = W - M - pad_x - text_x - (rem(4.5) if image or maxed else 0)
+    p.text(text_x, ty, p.fit(kicker, kicker_fs, room), kicker_fs, mix(TEXT, 0.62))
     ty += round(kicker_fs * 1.45)
-    p.text(text_x, ty, p.fit(name, name_fs, W - M - pad_x - text_x, True), name_fs, (255, 255, 255), bold=True)
+    p.text(text_x, ty, p.fit(name, name_fs, room, True), name_fs, (255, 255, 255), bold=True)
     ty += round(name_fs * 1.3)
     if tags:
         tx = text_x
@@ -258,6 +275,44 @@ def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None) ->
 
 
 # ---------- 惠惠卡（抽卡 / 详情） ----------
+
+def portrait_box(p, image, x, y, size, ac):
+    if p.dry:
+        return
+    # 保持原比例，长图和透明背景的自定义立绘也能完整显示。
+    margin = round(size * .035)
+    tile = image.copy()
+    tile.thumbnail((size - 2 * margin, size - 2 * margin), Image.LANCZOS)
+    p.rect((x-3, y-3, x+size+3, y+size+3), size/12, fill=ac[0])
+    p.rect((x, y, x+size, y+size), size/12, fill="white")
+    p.im.paste(tile, (x + (size-tile.width)//2, y + (size-tile.height)//2))
+
+
+def radar_block(p, y, data, ac):
+    side = 382
+    cy = y + 220
+    cx = W - M - rem(1.1) - 258
+    portrait_box(p, data["image"], M + rem(1.1), cy-side//2, side, ac)
+    chart = data["radar"]
+    if not p.dry:
+        def points(vertices):
+            return [(cx+x, cy+dy) for x, dy in vertices]
+
+        grid = mix(TEXT, 0.23)
+        for ring in chart["rings"]:
+            p.d.polygon(points(ring), outline=grid, width=2)
+        for vertex in points(chart["rings"][-1]):
+            p.d.line([(cx, cy), vertex], fill=grid, width=2)
+        poly = points(chart["vertices"])
+        ImageDraw.Draw(p.im, "RGBA").polygon(poly, fill=ac[0]+(85,), outline=ac[0]+(255,), width=4)
+        for x, py in poly:
+            p.d.ellipse((x-6, py-6, x+6, py+6), fill=TEXT)
+    for (x, dy), stat in zip(chart["labels"], data["stats"]):
+        p.text(cx+x, cy+dy, f"{stat['k']} {stat['v']}", 29, GOLD if stat["v"] == 10 else TEXT,
+               bold=True, anchor="mm")
+    p.line(y+440)
+    return y + 440
+
 
 def stats_block(p: Painter, y, data, ac) -> int:
     pad_x = rem(1.1)
@@ -281,7 +336,7 @@ def stats_block(p: Painter, y, data, ac) -> int:
 
 
 def trait_box(p: Painter, x0, y0, x1, label, value, locked=False, burst=None) -> int:
-    h = rem(2.25) if burst is None else rem(3.4)
+    h = rem(2.65) if burst is None else rem(3.65)
     p.rect((x0, y0, x1, y0 + h), rem(0.55), fill=mix((255, 255, 255), 0.04 if not locked else 0.02),
            outline=mix((255, 255, 255), 0.06), width=2)
     a = 0.38 if locked else 1.0
@@ -299,7 +354,7 @@ def trait_box(p: Painter, x0, y0, x1, label, value, locked=False, burst=None) ->
     elif locked:
         p.text(x0 + rem(0.65), y0 + rem(1.2), value, rem(0.72), mix(TEXT, 0.38))
     else:
-        p.text(x0 + rem(0.65), y0 + rem(1.05), value, rem(0.95), (255, 255, 255), bold=True)
+        p.text(x0 + rem(0.65), y0 + rem(1.15), value, rem(0.95), (255, 255, 255), bold=True)
     return h
 
 
@@ -362,7 +417,7 @@ def lore_block(p: Painter, y, lore) -> int:
 
 def summary_card(p: Painter, d: dict) -> int:
     ac = ACCENT[d["top"]]
-    y = header(p, M, ac, d["kicker"], d["name"])
+    y = header(p, M, ac, d["kicker"], d["name"], image=d.get("image"))
     y = extras_block(p, y, [s.removeprefix("🎉 ").removeprefix("🎁 ") for s in d["news"]])
     x = M + rem(1.1)
     width = W - 2 * x
@@ -396,8 +451,9 @@ def quote_card(p: Painter, d: dict) -> int:
 def megumi_card(p: Painter, d: dict) -> int:
     r = d["r"]
     ac = ACCENT.get(r["tier"], ACCENT["R"])
-    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"])
-    y = stats_block(p, y, d, ac)
+    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"],
+               maxed=d["maxed"])
+    y = radar_block(p, y, d, ac) if d.get("image") else stats_block(p, y, d, ac)
     y = traits_block(p, y, d)
     y = quote_block(p, y, r.get("line"))
     y = lore_block(p, y, d.get("lore"))
@@ -425,7 +481,8 @@ def counts_block(p: Painter, y, counts) -> int:
 def multi_card(p: Painter, d: dict) -> int:
     r = d["r"]
     ac = ACCENT.get(r["tier"], ACCENT["R"])
-    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"])
+    y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"],
+               image=d.get("image"))
     pad_x, gap = rem(1.1), rem(0.4)
     x0, x1 = M + pad_x, W - M - pad_x
     cw = (x1 - x0 - gap) / 2
@@ -547,7 +604,7 @@ def dex_card(p: Painter, d: dict) -> int:
     # 进度条画在标题下面
     pad_x = rem(1.1)
     py = y - rem(0.9) - rem(0.55)
-    p.text(M + pad_x, py - rem(0.75), f"常驻 {d['got']} / {d['all']}", rem(0.68), mix(TEXT, 0.5), anchor="lm")
+    p.text(M + pad_x, py - rem(0.75), f"常驻 {d['got']} / {d['all']} · {d['completion']}%", rem(0.68), mix(TEXT, 0.5), anchor="lm")
     p.rect((M + pad_x, py, W - M - pad_x, py + rem(0.4)), rem(0.3), fill=mix((255, 255, 255), 0.08))
     fw = (W - 2 * M - 2 * pad_x) * d["got"] / max(1, d["all"])
     if fw > rem(0.4):
@@ -741,20 +798,24 @@ PAINTERS = {
 }
 
 
-def render(reply: Reply, quality: int = 88) -> bytes | None:
+def render(reply: Reply, quality: int = 88, *, portrait_dir: Path | None = None, show_portraits=True) -> bytes | None:
     """把 Reply 画成 JPEG；不适合出图的返回 None。"""
-    built = cards.build(reply)
+    built = cards.build(reply, include_art=False)
     if not built:
         return None
     tmpl, data = built
     paint = PAINTERS.get(id(tmpl))
     if paint is None:
         return None
+    if show_portraits and data.get("portrait_name"):
+        data = dict(data, image=portraits.load(data["portrait_name"], portrait_dir))
     height = paint(Painter(None), data)                      # 空跑量高度
     p = Painter(height + 2 * M)
     card_frame(p, height, ACCENT.get(data.get("r", {}).get("tier") or data.get("top") or
                                      ("SR" if tmpl is cards.DEX_TMPL else "SSR"), ACCENT["R"]))
     paint(p, data)
+    if data.get("maxed"):
+        p.rect((M, M, W-M, M+height), rem(.9), outline=GOLD, width=5)
     if data.get("bonded"):
         for inset in (1, 8):
             p.rect((M + inset, M + inset, W - M - inset, M + height - inset),

@@ -20,6 +20,8 @@ LEVEL_RANK = {r: i for i, r in enumerate(LEVELS)}
 MAX_LEVEL = LEVELS[-1]
 STAT_NAMES = ["力量", "智力", "体力", "速度", "魅力"]
 STAT_MAX = 10
+# 区域沿用旧版地图的逻辑坐标，渲染时按底图尺寸换算。
+MAP_W, MAP_H = 786, 743
 # 稀有度越高，五维初始随机范围越高；每强化一级五维各 +1
 STAT_RANGE = {"R": (1, 6), "SR": (2, 7), "SSR": (3, 8), "UR": (4, 9)}
 # 潜能值档位：(上限, 名称)
@@ -67,7 +69,7 @@ class Variant:
 
 @dataclass
 class Region:
-    """惠惠大陆上的一个区域，用作派遣目的地。坐标对应 resources/map.png（786×743）。"""
+    """惠惠大陆上的一个区域，用作派遣目的地。区域坐标基于 786×743 逻辑画布。"""
     key: str
     name: str
     focus: str  # 派遣时看重的属性

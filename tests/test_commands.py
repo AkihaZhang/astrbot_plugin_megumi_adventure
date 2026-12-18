@@ -1,9 +1,11 @@
 """从指令入口校验参数错误时的实际存档和余额。"""
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from astrbot_stub import load_main
 
@@ -43,6 +45,66 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
     def player(self, uid="1"):
         return self.db.get_player("g", uid, self.svc.today())
 
+    async def test_simulation_is_isolated_and_limited(self):
+        self.plugin.config.update(hidden_rate=0, rate_r=100, rate_sr=0, rate_ssr=0,
+                                  enable_festival=False, pity_threshold=5)
+        before = self.svc.rng.getstate(), self.db._conn.total_changes, self.player()
+        report = await self.send(self.plugin.megumi_admin, "惠惠管理 概率模拟 100")
+        self.assertIn("SSR 20", report)
+        self.assertIn("保底触发 20", report)
+        self.assertEqual(before, (self.svc.rng.getstate(), self.db._conn.total_changes, self.player()))
+        for arg in ("0", "100001", "-1", "3.5", "10 多抽"):
+            self.assertIn("用法", await self.send(self.plugin.megumi_admin, "惠惠管理 概率模拟 " + arg))
+
+    async def test_manager_has_local_player_read_only_view(self):
+        self.db.update_player("other", "2", name="其他群", crystals=999)
+        cmd = "惠惠管理 玩家 @乙(2)"
+        self.assertIn("本群没有", await self.send(self.plugin.megumi_admin, cmd, "2"))
+        self.db.update_player("g", "2", name="小夏", crystals=58, flowers=3, notes=12, pity=5)
+        before = self.db._conn.total_changes
+        out = await self.send(self.plugin.megumi_admin, cmd, "2", admin=False, role="owner")
+        for token in ("小夏", "结晶 58", "花束 3", "笔记 12", "75 抽"):
+            self.assertIn(token, out)
+        self.assertNotIn("999", out)
+        self.assertEqual(before, self.db._conn.total_changes)
+        self.assertIn("用法", await self.send(self.plugin.megumi_admin, cmd, "2", "3"))
+        self.assertIn("只有管理员", await self.send(self.plugin.megumi_admin, cmd, "2", admin=False))
+
+    async def test_performance_stats_are_aggregated_and_admin_only(self):
+        self.assertIn("只有 AstrBot", await self.send(self.plugin.megumi_admin, "惠惠管理 性能",
+                                                       admin=False, role="admin"))
+        await self.send(self.plugin.megumi_profile, "惠惠主页")
+        text = await self.send(self.plugin.megumi_admin, "惠惠管理 性能")
+        for word in ("数据库", "业务", "P95", "ms"):
+            self.assertIn(word, text)
+        self.assertNotIn(str(self.plugin.data_dir), text)
+        self.assertNotIn("甲", text)
+
+    async def test_new_diagnostics_silent_in_disabled_groups(self):
+        self.plugin.config["group_whitelist"] = []
+        for cmd in ("玩家", "概率模拟", "性能"):
+            event = SimpleNamespace(get_group_id=lambda: "g", is_admin=lambda: True,
+                                    get_message_str=lambda: "惠惠管理 " + cmd, get_messages=lambda: [])
+            self.assertEqual([], [r async for r in self.plugin.megumi_admin(event)])
+
+    async def test_portrait_command_is_group_scoped_and_tolerates_missing_art(self):
+        handler = self.plugin.megumi_portrait
+        i = self.give()
+        self.assertIn("用法", await self.send(handler, "惠惠立绘 删 #1"))
+        self.assertIn("关闭", await self.send(handler, f"惠惠立绘 #{i}"))
+        self.plugin.config["render_mode"] = "image"
+        other = self.db.insert_megumi("b", "1", self.db.get_megumi("g", i)["result"], self.svc.today())
+        self.assertIn("本群没有", await self.send(handler, f"惠惠立绘 #{other}"))
+        image = SimpleNamespace(fromBase64=main.Comp.Plain)
+        # 模拟插件加载器给延迟导入的本地出图模块提供包路径。
+        root = Path(main.__file__).resolve().parent.parent
+        with patch.object(main.Comp, "Image", image, create=True), patch.object(sys, "path", [str(root), *sys.path]):
+            self.assertTrue((await self.send(handler, f"惠惠立绘 #{i}")).startswith("iVBOR"))
+            self.assertTrue((await self.send(self.plugin.megumi_detail, f"惠惠详情 #{i}")).lstrip().startswith("/9j"))
+            self.assertTrue((await self.send(self.plugin.megumi_map, "惠惠地图")).lstrip().startswith("/9j"))
+        self.plugin.config["show_portraits"] = False
+        self.assertIn("关闭", await self.send(handler, f"惠惠立绘 #{i}"))
+
     def test_new_commands_have_one_handler(self):
         handlers = {name: fn.command_pattern for name, fn in vars(type(self.plugin)).items()
                     if hasattr(fn, "command_pattern")}
@@ -60,6 +122,7 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
                             "惠惠周常 领取", "惠惠维护", "惠惠纪念馆"],
             "megumi_boss": ["惠惠BOSS", "惠惠世界boss", "惠惠讨伐榜", "惠惠讨伐", "惠惠讨伐 #2 #3"],
             "megumi_voice_book": ["惠惠台词", "惠惠台词 #3"],
+            "megumi_portrait": ["惠惠立绘", "惠惠立绘 #1"],
             "megumi_profile": ["惠惠主页", "惠惠主页 @乙(2)"],
             "megumi_interact": ["惠惠互动 #1", "惠惠送礼 #2"],
             "megumi_admin": ["惠惠管理 自检", "惠惠管理 流水 @乙(2)", "惠惠管理 备份"],

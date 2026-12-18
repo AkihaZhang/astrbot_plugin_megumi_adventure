@@ -33,6 +33,12 @@
       "AstrBot 文转图服务"
     ]
   },
+  "show_portraits": {
+    "type": "bool",
+    "description": "显示伙伴立绘",
+    "hint": "抽卡、详情和主页显示立绘，并启用「惠惠立绘 #编号」。关闭后五维恢复条形图。自定义图片仅用于本地出图，远端只用内置图。",
+    "default": true
+  },
   "render_timeout": {
     "type": "float",
     "description": "远端出图超时（秒）",

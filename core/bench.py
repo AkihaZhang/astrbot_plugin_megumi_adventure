@@ -77,8 +77,8 @@ def run(templates: Templates, rounds: int = 3) -> str:
             for _ in range(rounds):
                 t = time.perf_counter()
                 if name == "地图":
-                    path, _ = mapimg.render(reply.data, tmp / "map.png")
-                    size = path.stat().st_size
+                    image, _ = mapimg.render_bytes(reply.data)
+                    size = len(image)
                 else:
                     size = len(pilcards.render(reply) or b"")
                 ts.append((time.perf_counter() - t) * 1000)
