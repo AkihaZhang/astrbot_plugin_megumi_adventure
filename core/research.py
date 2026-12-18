@@ -163,6 +163,55 @@ class Research:
         self.db.update_megumi(i, status="research", research_points=0)
         return f"#{i} {row['result'].variant} 已进驻研究院，每小时 +{self.rate(row['result']):g} 研发值。"
 
+    @staticmethod
+    def _resolve(arg, done):
+        match = re.fullmatch(r"(.+?)(?:\s*(?:[Ll][Vv]\.?)?\s*([123]))?", arg)
+        if not match:
+            return None
+        return next((t for t in TREE.values() if t.name == match[1] and t.key not in done
+                     and (not match[2] or t.level == int(match[2]))), None)
+
+    @staticmethod
+    def _blocked(tech, done, lab_level):
+        if tech.level > lab_level:
+            return f"需要研究院 LV.{tech.level}。"
+        if tech.level > 1 and f"{tech.family}{tech.level - 1}" not in done:
+            return f"请先完成【{tech.name} LV.{tech.level - 1}】。"
+        return ""
+
+    def ballot(self, gid, state):
+        done = self.db.technologies(gid)
+        lab_level = level(self.db.domain_done(gid), "lab")
+        counts = self.db.tech_votes(gid)
+        # 同票时按科技树顺序，与群友发消息的先后无关。
+        options = [(t, counts[t.key]) for t in TREE.values()
+                   if t.key in counts and t.key not in done and t.key != state["tech_key"]
+                   and not self._blocked(t, done, lab_level)]
+        return sorted(options, key=lambda entry: -entry[1])
+
+    def vote(self, gid, uid, name, arg, state):
+        done = self.db.technologies(gid)
+        lines = []
+        if arg == "取消":
+            self.db.update_player(gid, uid, tech_vote="")
+            lines.append("已撤回你的投票。")
+        elif arg:
+            choice = self._resolve(arg, done)
+            if not choice:
+                return "请从「惠惠研究院」的候选科技中选择。"
+            if choice.key == state["tech_key"]:
+                return "该项目已在研，请为下一项科技投票。"
+            if reason := self._blocked(choice, done, level(self.db.domain_done(gid), "lab")):
+                return reason
+            self.db.update_player(gid, uid, name=name, tech_vote=choice.key)
+            lines.append(f"已投给【{choice.title}】。")
+        votes = self.ballot(gid, state)
+        lines.append("下项研究投票 · 每人一票，可改投")
+        lines += [f"{t.title} · {n} 票" for t, n in votes] or ["暂无投票。"]
+        lines.append("惠惠投票 科技名 · 惠惠投票 取消")
+        lines.append("研究院空闲时发送「惠惠共研」启动票数最高的项目，同票按科技树顺序。")
+        return "\n".join(lines)
+
     def contribute(self, gid, uid, name, action, arg, state, now):
         day = now.date().isoformat()
         done = self.db.technologies(gid)
@@ -171,25 +220,26 @@ class Research:
         tech = TREE.get(state["tech_key"])
         if action == "共研" and self.db.get_player(gid, uid, day)["research_date"] == day:
             return "你今天已经共研过了，明天再来吧。"
-        if not arg and not tech and not done and action == "共研":
-            arg = "建造共研"
+        votes = self.ballot(gid, state) if not tech else []
         if arg:
-            match = re.fullmatch(r"(.+?)(?:\s*(?:[Ll][Vv]\.?)?\s*([123]))?", arg)
-            if not match:
-                return "请发送「惠惠研究院」查看科技名。"
-            options = [t for t in TREE.values() if t.name == match[1] and t.key not in done
-                       and (not match[2] or t.level == int(match[2]))]
-            if not options:
+            selected = self._resolve(arg, done)
+            if not selected:
                 return "该科技已完成或名称无效，发送「惠惠研究院」查看可研发科技。"
-            if tech and options[0] != tech:
+            if tech and selected != tech:
                 return f"【{tech.title}】研发中，完成后才能选择下一项。"
-            tech = options[0]
+            if votes and votes[0][0] != selected:
+                return f"投票领先的是【{votes[0][0].title}】，发送「惠惠投票」查看，或用「惠惠共研」启动。"
+            tech = selected
+        elif votes:
+            tech = votes[0][0]
+        elif not tech and not done and action == "共研":
+            tech = TREE["parallel"]
         if not tech:
             return "请先发送「惠惠研究 科技名」，例如「惠惠研究 自动建造」。"
-        if tech.level > level(self.db.domain_done(gid), "lab"):
-            return f"需要研究院 LV.{tech.level}。"
-        if tech.level > 1 and f"{tech.family}{tech.level - 1}" not in done:
-            return f"请先完成【{tech.name} LV.{tech.level - 1}】。"
+        if reason := self._blocked(tech, done, level(self.db.domain_done(gid), "lab")):
+            return reason
+        if not state["tech_key"]:
+            self.db.clear_votes(gid)
         points = state["tech_progress"]
         if action == "研究":
             self.db.set_research(gid, tech.key, points)
@@ -260,6 +310,9 @@ class Research:
             today_done = self.db.get_player(gid, uid, today)["research_date"] == today
             daily = "今日已完成" if today_done else f"每日 +{max(1, self.cfg('daily_points', 100))}"
             data["foot"] = f"惠惠研究 科技名 · 惠惠共研（{daily}） · 惠惠研发 #编号"
-            if not done and not tech:
+            votes = self.ballot(gid, state)
+            if votes:
+                sections.append(("下项研究 · 惠惠投票", [f"{t.title} · {count} 票" for t, count in votes]))
+            elif not done and not tech:
                 sections.append(("首次共研", ["直接发送「惠惠共研」将开启「建造共研」。"]))
         return data

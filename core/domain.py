@@ -51,6 +51,15 @@ def bonuses(builds: list[Build], done: dict) -> dict[str, float]:
     return totals
 
 
+EXTENSIONS = ("farm", "academy", "market", "outpost", "museum")
+
+
+def build_points(state):
+    if state["lab_target"]:
+        return state["lab_progress"]
+    return state["focus_progress"] if state["focus_key"] else state["progress"]
+
+
 class DomainRules:
     def __init__(self, templates: Templates, cfg: Callable):
         self.t = templates
@@ -114,4 +123,4 @@ class DomainRules:
                     nums[e] = max(nums.get(e, 0.0), float(v))
         parts = [EFFECT_TEXT[e].format(f"{v:g}") if e in EFFECT_TEXT else e for e, v in nums.items()]
         parts += [self.effect_text(Build(key="", name="", cost=0, effects={"gift": g})) for g in gifts]
-        return "，".join(parts)
+        return "，".join(parts) or built[-1].desc

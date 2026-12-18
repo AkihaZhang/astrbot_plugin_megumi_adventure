@@ -229,6 +229,7 @@ def _collection(d: dict) -> str:
         labels = " · ".join(filter(None, (it["marks"], it["status"])))
         status = f"  [{labels}]" if labels else ""
         out.append(f"#{it['id']} [{it['tier']}·{it['level']}] {it['variant']}{status}")
+        out.append("  ".join(f"{k} {it['stats'][k]}" for k in d["stat_names"]))
     out.append(f"{d['page_info']} · {d['hint']}")
     return "\n".join(out)
 
@@ -388,13 +389,14 @@ def _domain(d: dict) -> str:
     out = list(d.get("news") or [])
     if out:
         out.append(LINE)
-    out += [head, f"已建成 {d['done']}/{d['total']} · 建筑工 {d['workers']} 只 · 每小时 +{d['rate']:g} 建造值", LINE]
+    out += [head, d["prosperity"], f"已建成 {d['done']}/{d['total']} · 建筑工 {d['workers']} 只 · 每小时 +{d['rate']:g} 建造值", LINE]
     c = d["current"]
     if c:
         out.append(f"正在建造：{c['title']} {c['progress']}/{c['cost']}（{c['pct']}%）")
         out.append(f"建成后：{c['effect']}")
         out.append(f"按当前速度约 {c['eta']}后建成" if c["eta"] else "还没有建筑工，全靠大家每天共建")
         out.append(LINE)
+    out.append("惠惠扩建 · 惠惠自动建造 · 惠惠周常" if c else "惠惠维护 · 惠惠周常 · 惠惠纪念馆")
     for b in d["buildings"]:
         out.append(f"{DOMAIN_MARK[b['state']]} {b['title']} — {b['effect']}")
     if d.get("upcoming"):
@@ -406,7 +408,9 @@ def _domain(d: dict) -> str:
     if d["slots"]:
         mine = "  ".join(f"#{m['id']} {m['variant']}（每小时 +{m['rate']:g}）" for m in d["mine"]) or "无"
         out.append(f"你的建筑工 {len(d['mine'])}/{d['slots']}：{mine}")
-    out.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做（发送「惠惠共建」）'} · 你累计贡献 {d['my_points']}")
+    activity = "共建" if c else "维护"
+    hint = "已完成" if d["cobuilt"] else f"还没做（发送「惠惠{activity}」）"
+    out.append(f"今日{activity}：{hint} · 你累计贡献 {d['my_points']}")
     if d["rows"]:
         out.append("贡献榜：" + "  ".join(f"{i}. {r['name']} {r['points']}" for i, r in enumerate(d["rows"], 1)))
     return "\n".join(out)
@@ -462,6 +466,7 @@ HELP_SECTIONS = {
 惠惠大陆大冒险 — 抓一只惠惠
 惠惠十连 / 惠惠连抽 [次数] — 连抽可指定 1~10 次
 我的惠惠 [条件] [页码] / 惠惠图鉴 / 惠惠排行
+我的惠惠 智力 — 直接看五维，按智力从高到低排序
 我的惠惠 SSR 空闲 战力 2 — 筛选后按战力排序
 惠惠锁定 #编号 / 惠惠解锁 #编号 — 保护她免被分解、赠送和重铸
 惠惠收藏 #编号 / 惠惠取消收藏 #编号 — 默认优先展示
@@ -497,22 +502,35 @@ HELP_SECTIONS = {
 每天默认 3 次。个人贡献分档发结晶，通关时参战者另得结晶，全群玩家获得额外抽数。""",
     "养成": """研究院与伙伴养成
 惠惠主页 [@某人] — 等级、收集进度与称号
-惠惠互动 #编号 / 惠惠送礼 #编号 — 每只每天各一次，送礼默认花 2 结晶
+惠惠互动 #编号 / 惠惠送礼 #编号 — 每只每天各一次，送礼优先用花束，默认 2 结晶
 惠惠详情 #编号 — 查看羁绊、技能与档案
 惠惠台词 #编号 — 回看初见、闲聊与已解锁的羁绊台词
 惠惠研究院 [建造/升级] — 查看本群科技或开工
 惠惠研究 科技名 — 选定全群项目，如「惠惠研究 自动研发」
+惠惠投票 [科技名/取消] — 查看票数、投票或撤票
 惠惠共研 — 每人每天一次，增加研发值
 惠惠研发 [#编号] — 查看推荐或派驻一只空闲伙伴
 惠惠撤研 — 撤回自己的队员，保留科技进度""",
     "领域": """惠惠领域（全群一起建，建成后全群加成）
 惠惠共建 — 每天一次，给正在建的建筑添砖加瓦
 惠惠领域 — 建筑进度、加成和贡献榜
+惠惠扩建 [建筑名] — 提前开工，详见「惠惠帮助 经营」
 惠惠建造 #编号 — 派惠惠当建筑工（按力量每小时出力）
 惠惠收工 #编号 — 叫建筑工回来
 惠惠研究院 建造 — 主基地 LV.1 开放，详见「惠惠帮助 养成」
 惠惠酒馆 — 酒馆建成后，花结晶招募来投奔的惠惠
 惠惠招募 栏位号 / 惠惠酒馆刷新 — 招募 / 换一批""",
+    "经营": """领域经营 · 一群一座城
+惠惠扩建 [建筑名] — 列出建筑或提前建一座，如「惠惠扩建 农场」
+惠惠自动建造 — 按每小时产量，一次补齐空缺建筑工
+惠惠农场 [收获] — 查看收成或领取花束和研习笔记
+惠惠学院 [#编号] — 查看伙伴专长和学习费用
+惠惠研习 #编号 — 用笔记学一级，讨伐和远征获得加成
+惠惠神秘商店 / 惠惠购买 商品名 — 每周换货，每款每人限购一次
+惠惠远征 [#编号] — 查看全群进度或派一只空闲伙伴接力
+惠惠纪念馆 — 领域里程碑与贡献记录
+惠惠维护 — 常规建筑满建后代替每日共建
+惠惠周常 [领取] — 查看本周建设任务或领取奖励""",
     "管理": """管理员指令
 惠惠管理 开启|关闭|状态
 惠惠管理 发放次数|发放结晶 数量 @某人
@@ -525,12 +543,13 @@ HELP_SECTIONS = {
 HELP_ALIASES = {"收藏": "抽卡", "锁定": "抽卡", "流水": "结晶", "收集": "抽卡", "十连": "抽卡", "强化": "抽卡", "稀有度": "抽卡",
                 "兑换": "结晶", "许愿": "结晶", "派遣": "冒险", "对决": "冒险", "任务": "冒险", "成就": "冒险",
                 "共建": "领域", "建造": "领域", "酒馆": "领域", "管理员": "管理"}
-HELP_ALIASES.update(dict.fromkeys(("台词", "研究院", "研究", "科技", "共研", "研发", "互动", "送礼", "主页", "羁绊", "等级"), "养成"))
+HELP_ALIASES.update(dict.fromkeys(("扩建", "自动建造", "农场", "学院", "研习", "神秘商店", "购买", "远征",
+                                   "远征基地", "纪念馆", "维护", "周常"), "经营"))
+HELP_ALIASES.update(dict.fromkeys(("投票", "台词", "研究院", "研究", "科技", "共研", "研发", "互动", "送礼", "主页", "羁绊", "等级"), "养成"))
 HELP_ALIASES.update(dict.fromkeys(("BOSS", "boss", "首领", "世界BOSS", "讨伐榜"), "讨伐"))
 HELP_INDEX = """惠惠大陆大冒险 指令
 ━━━━━━━━━━
-惠惠大陆大冒险 — 抓一只惠惠
-惠惠十连 — 一次抽十只
+惠惠大陆大冒险 — 抓一只惠惠 · 惠惠十连 — 抽十只
 我的惠惠 / 惠惠背包 — 看看收获
 惠惠共建 — 每天一次，全群一起建惠惠领域
 ━━━━━━━━━━
@@ -539,6 +558,7 @@ HELP_INDEX = """惠惠大陆大冒险 指令
 惠惠帮助 结晶 — 流水、兑换、许愿、重铸、分解
 惠惠帮助 冒险 — 派遣、对决、赠送、任务、成就
 惠惠帮助 领域 — 共建、建筑工、酒馆
+惠惠帮助 经营 — 农场、学院、商店、远征、周常
 惠惠帮助 养成 — 研究院、羁绊、冒险等级
 惠惠帮助 管理 — 管理员指令
 惠惠帮助 全部 — 一次看完"""
@@ -557,7 +577,7 @@ def help_text(topic: str = "") -> str:
 def to_text(reply: Reply) -> str:
     d = reply.data
     match reply.kind:
-        case "profile" | "research" | "boss" | "voices":
+        case "profile" | "research" | "boss" | "voices" | "town":
             lines = [*d["news"], d["kicker"], d["name"], d["caption"]]
             for title, rows in d["sections"]:
                 lines.extend([f"【{title}】", *rows])

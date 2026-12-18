@@ -6,6 +6,7 @@ import math
 import random
 from datetime import timedelta
 
+from . import academy
 from .gacha import TIER_RANK
 
 # 键随周记录持久化，旧键须保留。每群按独立的随机顺序轮换。
@@ -20,7 +21,8 @@ BOSSES = {
 
 def power(row, weakness):
     card = row["result"]
-    return card.stat_total + 3 * TIER_RANK[card.tier] + 2 * card.stats.get(weakness, 0) + row["bond"] // 10
+    return (card.stat_total + 3 * TIER_RANK[card.tier] + 2 * card.stats.get(weakness, 0)
+            + row["bond"] // 10 + academy.bonus(row, weakness))
 
 
 def select_kind(gid, monday):

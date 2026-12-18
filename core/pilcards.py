@@ -461,29 +461,54 @@ def collection_card(p: Painter, d: dict) -> int:
     name = (f"【{d['title']}】" if d.get("title") else "") + d["owner"]
     y = header(p, M, ac, p.fit(d["heading"], rem(0.72), W - 2 * M - rem(2.2)), name, extra=rem(3.25))
     counts_block(p, y - rem(0.9) - rem(2.95), d["counts"])
-    pad_x = rem(1.1)
-    y += rem(0.5)
+    left, right = M + rem(1.1), W - M - rem(1.1)
+    pill_x, pill_w = left + rem(3.1), rem(2.25)
+    name_x = pill_x + pill_w + rem(0.46)
+    col = rem(2.56)
+    stat_x = right - len(d["stat_names"]) * col
+    selected = d["sort_stat"]
+    dim, accent = mix(TEXT, 0.68), (255, 217, 138)
+
+    def numbers(cy, stats=None):
+        for j, key in enumerate(d["stat_names"]):
+            cx = stat_x + (j + 0.5) * col
+            if key == selected:
+                p.rect((cx-rem(1.04), cy-rem(.55), cx+rem(1.04), cy+rem(.55)), rem(.24),
+                       fill=mix(GOLD, .10))
+            value = stats[key] if stats is not None else key
+            color = accent if key == selected or value == 10 else (dim if stats is None else TEXT)
+            p.text(cx, cy, str(value), rem(.68 if stats is None else .82), color, bold=True, anchor="mm")
+
+    cy = y + rem(.93)
+    p.text(left, cy, "编号", rem(.68), dim, anchor="lm")
+    p.text(pill_x + pill_w / 2, cy, "稀有度", rem(.68), dim, anchor="mm")
+    p.text(name_x, cy, "伙伴 / 强化", rem(.68), dim, anchor="lm")
+    numbers(cy)
+    y += rem(1.65)
+    p.line(y, left, right)
     for it in d["items"]:
-        h = rem(1.45)
-        cy = y + h / 2
-        p.text(M + pad_x, cy, f"#{it['id']}", rem(0.68), mix(TEXT, 0.5), anchor="lm")
-        pill(p, M + pad_x + rem(2.6), cy - rem(0.5), it["tier"])
-        marks = it["marks"]
-        sw = p.width(marks, rem(0.68))
-        name_x = M + pad_x + rem(2.6) + rem(2.4) + rem(0.5)
-        lv = f"强化 {it['level']}"
-        lw = p.width(lv, rem(0.62))
-        nw = p.text(name_x, cy, p.fit(it["variant"], rem(0.8), W - M - pad_x - sw - lw - rem(1.0) - name_x),
-                    rem(0.8), TEXT, anchor="lm")
-        p.text(name_x + nw + rem(0.4), cy, lv, rem(0.62), ACCENT.get(it["tier"], ACCENT["R"])[0], anchor="lm")
-        if marks:
-            p.text(W - M - pad_x, cy, marks, rem(0.68), mix(TEXT, 0.8), anchor="rm")
-        y += h
-        if it["status"]:
-            p.text(name_x, y + rem(0.28), it["status"], rem(0.65), mix(TEXT, 0.58), anchor="lm")
-            y += rem(0.94)
-        p.line(y, M + pad_x, W - M - pad_x, mix((255, 255, 255), 0.05))
-    y += rem(0.5)
+        cy = y + rem(.81)
+        ident = f"#{it['id']}"
+        fs = rem(.68)
+        while fs > rem(.45) and p.width(ident, fs) > pill_x - left - rem(.18):
+            fs -= 1
+        ids = p.wrap(ident, fs, pill_x - left - rem(.18))
+        for j, part in enumerate(ids):
+            p.text(left, cy + (j - (len(ids)-1)/2) * rem(.57), part, fs, dim, anchor="lm")
+        pill(p, pill_x, cy - rem(.5), it["tier"], w=pill_w)
+        lv = it["level"]
+        limit = stat_x - name_x - p.width(lv, rem(.65), True) - rem(.46)
+        nw = p.text(name_x, cy, p.fit(it["variant"], rem(.8), limit), rem(.8), TEXT, anchor="lm")
+        p.text(name_x + nw + rem(.32), cy, lv, rem(.65), ACCENT.get(it["tier"], ac)[0], bold=True, anchor="lm")
+        numbers(cy, it["stats"])
+        y += rem(1.62)
+        note = " · ".join(filter(None, (it["marks"], it["status"])))
+        if note:
+            for line in p.wrap(note, rem(.67), right - name_x):
+                p.text(name_x, y + rem(.23), line, rem(.67), dim, anchor="lm")
+                y += rem(.96)
+        p.line(y, left, right, mix((255, 255, 255), 0.06))
+    y += rem(.4)
     y = footer(p, y, d["page_info"], p.fit(d["hint"], rem(0.66), W * 0.53))
     return y - M
 

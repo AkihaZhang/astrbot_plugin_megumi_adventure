@@ -27,6 +27,8 @@ LEDGER_PAGE_SIZE = 10
 MESSAGE_TTL = 7 * 86400
 
 PLAYER_DEFAULTS = {
+    "flowers": 0, "notes": 0, "farm_day": "", "market_week": "", "market_bought": "",
+    "weekly_claim": "", "tech_vote": "",
     "name": "", "pity": 0, "today_count": 0, "last_date": "", "crystals": 0,
     "bonus_draws": 0, "wish": "", "title": "", "no_ss_streak": 0, "total_draws": 0,
     "duel_wins": 0, "duel_count": 0, "duel_date": "", "exchange_count": 0,
@@ -39,7 +41,7 @@ PLAYER_DEFAULTS = {
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
                  "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank",
-                 "bond", "interact_day", "present_day",
+                 "bond", "interact_day", "present_day", "training",
                  "build_since", "build_points", "research_points", "locked", "favorite"}
 
 
@@ -194,7 +196,7 @@ class Storage:
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
-            "bond": r["bond"], "interact_day": r["interact_day"], "present_day": r["present_day"],
+            "training": r["training"], "bond": r["bond"], "interact_day": r["interact_day"], "present_day": r["present_day"],
             "research_points": r["research_points"],
             "build_since": r["build_since"], "build_points": r["build_points"],
             "locked": bool(r["locked"]), "favorite": bool(r["favorite"]), "result": result,
@@ -421,6 +423,10 @@ class Storage:
             self._conn.execute("SELECT message_id FROM handled_message LIMIT 0")
             self._conn.execute("SELECT lab_target,lab_progress,tech_key,tech_progress FROM domain LIMIT 0")
             self._conn.execute("SELECT key,done_at FROM technology LIMIT 0")
+            self._conn.execute("SELECT focus_key,focus_progress FROM domain LIMIT 0")
+            self._conn.execute("SELECT training FROM megumi LIMIT 0")
+            self._conn.execute("SELECT flowers,notes,farm_day,market_week,market_bought,weekly_claim,tech_vote FROM player LIMIT 0")
+            self._conn.execute("SELECT day,draw_id,user_id,variant,score FROM voyage LIMIT 0")
             self._conn.execute("SELECT week,kind,hp,max_hp FROM world_boss LIMIT 0")
             self._conn.execute("SELECT week,day,attempts,damage FROM boss_member LIMIT 0")
             return [r[0] for r in self._conn.execute("PRAGMA quick_check")] == ["ok"]
@@ -487,7 +493,9 @@ class Storage:
                     SELECT user_id FROM player WHERE group_id=:gid AND
                         (last_date BETWEEN :start AND :today OR task_date BETWEEN :start AND :today
                          OR cobuild_date BETWEEN :start AND :today OR research_date BETWEEN :start AND :today
-                         OR duel_date BETWEEN :start AND :today OR tavern_date BETWEEN :start AND :today)
+                         OR duel_date BETWEEN :start AND :today OR tavern_date BETWEEN :start AND :today
+                         OR farm_day BETWEEN :start AND :today)
+                    UNION SELECT user_id FROM voyage WHERE group_id=:gid AND day BETWEEN :start AND :today
                     UNION SELECT user_id FROM boss_member WHERE group_id=:gid AND day BETWEEN :start AND :today
                     UNION SELECT user_id FROM megumi WHERE group_id=:gid AND
                         (present_day BETWEEN :start AND :today OR interact_day BETWEEN :start AND :today)
@@ -519,6 +527,57 @@ class Storage:
                 ON CONFLICT(group_id,week,user_id) DO UPDATE SET
                   damage=excluded.damage, day=excluded.day, attempts=excluded.attempts""",
                 (gid, week, uid, damage, day, attempts))
+
+    # ---------- 领域扩建与经营 ----------
+
+    def set_focus(self, gid, key, points):
+        with self.transaction():
+            self._conn.execute("UPDATE domain SET focus_key=?, focus_progress=? WHERE group_id=?",
+                               (key, points, gid))
+
+    def tech_votes(self, gid):
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT tech_vote, COUNT(*) FROM player WHERE group_id=? AND tech_vote<>''"
+                " GROUP BY tech_vote ORDER BY COUNT(*) DESC, tech_vote", (gid,)))
+
+    def clear_votes(self, gid):
+        with self.transaction():
+            self._conn.execute("UPDATE player SET tech_vote='' WHERE group_id=? AND tech_vote<>''", (gid,))
+
+    def weekly_work(self, gid, uid, start, end):
+        with self._lock:
+            row = self._conn.execute("""
+                SELECT COALESCE(SUM(points),0), COALESCE(SUM(CASE WHEN user_id=? THEN points END),0)
+                FROM domain_log WHERE group_id=? AND day BETWEEN ? AND ?""", (uid, gid, start, end)).fetchone()
+            return row[0], row[1]
+
+    def voyage_team(self, gid, day):
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT v.*, p.name FROM voyage v LEFT JOIN player p
+                ON v.group_id=p.group_id AND v.user_id=p.user_id
+                WHERE v.group_id=? AND v.day=? ORDER BY v.score DESC, v.draw_id""", (gid, day))
+            return {r["user_id"]: dict(r) for r in rows}
+
+    def voyage_add(self, gid, day, uid, row, score):
+        with self.transaction():
+            self._conn.execute("INSERT INTO voyage(group_id,day,user_id,draw_id,variant,score) VALUES (?,?,?,?,?,?)",
+                               (gid, day, uid, row["id"], row["result"].variant, score))
+
+    def milestones(self, gid):
+        with self._lock:
+            counts = self._conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(total_draws),0), COALESCE(SUM(dispatch_success),0)
+                FROM player WHERE group_id=?""", (gid,)).fetchone()
+            clears = self._conn.execute("SELECT COUNT(*) FROM world_boss WHERE group_id=? AND hp=0",
+                                        (gid,)).fetchone()[0]
+            best = self._conn.execute("""
+                SELECT day, SUM(score) AS score, COUNT(*) AS people FROM voyage
+                WHERE group_id=? GROUP BY day ORDER BY score DESC, day LIMIT 1""", (gid,)).fetchone()
+            medals = self._conn.execute("SELECT COUNT(*) FROM achievement WHERE group_id=?", (gid,)).fetchone()[0]
+            return dict(players=counts[0], draws=counts[1], success=counts[2], clears=clears,
+                        medals=medals, best=dict(best) if best else None)
 
     def set_lab_build(self, gid: str, target: int, points: float) -> None:
         with self.transaction():

@@ -16,13 +16,13 @@ from datetime import date, datetime
 from functools import wraps
 from typing import Any
 
-from . import collection as inventory
+from . import academy, collection as inventory
 from .boss import WorldBoss
 from .legacy import OLD_TITLES
 from .commands import MAX_EXCHANGE, MAX_GRANT, MAX_MULTI
 from .dialogue import Dialogue
 from .dispatch import recommend, reward
-from .domain import EFFECT_TEXT, DomainRules, bonuses, work_periods
+from .domain import EFFECT_TEXT, DomainRules, bonuses, build_points, work_periods
 from .economy import Economy
 from .gacha import (LEVEL_RANK, LEVELS, ROLL_TIERS, TIER_RANK, TIERS, DrawResult,
                     GachaEngine, Region, Templates, Variant, short_name)
@@ -31,6 +31,7 @@ from .progress import ACHIEVEMENTS as ACHIEVEMENTS, DAILY_TASKS, PlayerProgress
 from .research import AUTO_RATES, QUOTE_RATES, RESEARCHER, Research, dispatch_weights, level
 from .storage import Storage
 from .tavern import Lineup, Tavern
+from .town import Town, prosperity
 
 LEVELS_BY_RANK = dict(enumerate(LEVELS))
 
@@ -141,6 +142,7 @@ class MegumiService:
         self.dialogue = Dialogue(templates)
         self.growth = Growth(storage, self.economy, self.gcfg, self.dialogue)
         self.lab = Research(storage, self.rcfg, self._give_researcher, self.growth.xp)
+        self.business = Town(storage, self.economy, self.rules, self.growth)
         self.world = WorldBoss(storage, self.economy, templates, self._group_cfg)
         self.catalog = Tavern(storage, templates, self.tcfg)
         self._last_draw: dict[tuple[str, str], float] = {}
@@ -599,6 +601,7 @@ class MegumiService:
                         f"最强伙伴 {partner}"]),
                 ("冒险记录", [f"派遣成功 {p['dispatch_success']}/{p['dispatch_done']} · 对决获胜 {p['duel_wins']} 次",
                           f"领域贡献 {int(points)} · 结晶 {p['crystals']}",
+                          f"花束 {p['flowers']} · 研习笔记 {p['notes']}",
                           f"今日剩余 {left} · 额外 {p['bonus_draws']} 次 · 保底 " + (f"还差 {pity} 抽" if pity else "关闭")]),
                 ("成长称号", ["、".join(titles) or "达到 LV.5 解锁首个等级称号"]),
             ],
@@ -616,7 +619,10 @@ class MegumiService:
         skill = self.growth.skill(row["result"], self.dcfg("builder_bonus", 50), self.rcfg("researcher_bonus", 50))
         rate = self.growth.expedition(row).bonus
         bonus = f" · 派遣成功率 +{rate * 100:g}%" if rate else ""
-        return [relation(row["bond"]) + bonus] + ([skill] if skill else [])
+        lines = [relation(row["bond"]) + bonus] + ([skill] if skill else [])
+        if row["training"]:
+            lines.append(f"学院专长 · {academy.specialty(row)}")
+        return lines
 
     def voice_book(self, gid, uid, draw_id):
         row = self.db.get_megumi(gid, draw_id)
@@ -1289,6 +1295,8 @@ class MegumiService:
             return Reply("research", self.lab.overview(gid, uid, state, self.today(), news))
         elif "lab1" not in self.db.domain_done(gid):
             text = "需要先建成研究院，发送「惠惠研究院」查看条件。"
+        elif action == "投票":
+            text = self.lab.vote(gid, uid, name, arg, state)
         elif action == "研发":
             text = self.lab.worker(gid, uid, action, arg, state)
         elif action in ("研究", "共研"):
@@ -1297,11 +1305,52 @@ class MegumiService:
             text = "发送「惠惠研究院」查看科技和指令。"
         return msg("\n".join(news + [text]))
 
+    @atomic
+    def town(self, gid, uid, name, action, arg="") -> Reply:
+        if not self.domain_on():
+            return msg("惠惠共建没有开启。")
+        news = self.domain_news(gid, self.settle_domain(gid))
+        if action == "自动建造" and not arg:
+            result = self._auto_workers(gid, uid)
+        else:
+            result = self.business.run(gid, uid, name, action, arg)
+        if isinstance(result, str):
+            return msg("\n".join(news + [result]))
+        result["news"] = news + result["news"]
+        return Reply("town", result, allow_quote=False)
+
+    def _auto_workers(self, gid, uid):
+        slots = int(self.domain_bonus(gid, "builder_slots"))
+        if slots <= 0:
+            return self._builder_slots_hint()
+        if not self._current_build(gid):
+            return "常规建筑全部建成，可发送「惠惠维护」。"
+        used = len(self.db.list_user(gid, uid, limit=0, status="build"))
+        if used >= slots:
+            return "建筑工名额已满。"
+        idle = self.db.list_user(gid, uid, limit=0, status="idle")
+        idle.sort(key=lambda r: (-self.builder_rate(r["result"]), r["id"]))
+        chosen = idle[:slots-used]
+        if not chosen:
+            return "没有空闲伙伴可安排。"
+        lines = [self._start_worker(row) for row in chosen]
+        return "已安排建筑工，发送「惠惠收工 #编号」可召回。\n" + "\n".join(lines)
+
+    def _start_worker(self, row):
+        self.db.update_megumi(row["id"], status="build", build_since=int(self.now().timestamp()), build_points=0)
+        r = row["result"]
+        return f"#{row['id']} {r.variant} · 每小时 +{self.builder_rate(r):g}"
+
     def _current_build(self, gid, state=None):
         state = state or self.db.domain_get(gid)
         if state and state["lab_target"]:
             return self.lab.project(state["lab_target"])
-        return self.rules.current(self.rules.builds(), self.db.domain_done(gid))
+        builds = self.rules.builds()
+        if state and state["focus_key"]:
+            focus = next((b for b in builds if b.key == state["focus_key"]), None)
+            if focus:
+                return focus
+        return self.rules.current(builds, self.db.domain_done(gid))
 
     def _auto_build(self, gid):
         return AUTO_RATES[level(self.db.technologies(gid), "build")] if self.domain_on() else 0
@@ -1324,6 +1373,22 @@ class MegumiService:
             self.db.set_lab_build(gid, 0, 0)
             finished.append({"key": project.key, "title": project.title,
                              "effect": project.desc + "，发送「惠惠研究院」查看", "gifts": 0})
+        # 提前扩建和原队列分别保存进度。工地完工后只把本次余量传给下一项。
+        if d["focus_key"]:
+            project = next((b for b in builds if b.key == d["focus_key"]), None)
+            points = d["focus_progress"] + delta
+            if project and points < project.cost - 1e-7:
+                self.db.set_focus(gid, project.key, points)
+                self.db.domain_set(gid, d["progress"], now_ts)
+                return finished
+            self.db.set_focus(gid, "", 0)
+            delta = points
+            if project:
+                delta = max(0, points - project.cost)
+                self.db.domain_mark_done(gid, project.key, now_ts)
+                done[project.key] = now_ts
+                finished.append({"key": project.key, "title": project.title,
+                                 "effect": self.rules.effect_text(project), "gifts": 0})
         progress = d["progress"] + (delta if self.rules.current(builds, done) else 0)
         while (cur := self.rules.current(builds, done)) is not None and progress >= cur.cost:
             progress -= cur.cost
@@ -1386,7 +1451,7 @@ class MegumiService:
                              f"之后第一次共建的群友也能领到。")
         cur = self._current_build(gid)
         if cur is None:
-            lines.append("🏰 常规建筑全部建成！建筑工们都收工回家了。")
+            lines.append("🏰 常规建筑全部建成！建筑工们都收工回家了。发送「惠惠维护」继续参与周常。")
             if "lab3" not in self.db.domain_done(gid):
                 lines.append("可发送「惠惠研究院」查看建造和升级条件。")
         else:
@@ -1402,7 +1467,7 @@ class MegumiService:
         cur = self._current_build(gid)
         if d is None or cur is None:
             return ""
-        points = d["lab_progress"] if d["lab_target"] else d["progress"]
+        points = build_points(d)
         pct = min(100, int(points * 100 / cur.cost))
         rate = sum(self.builder_rate(m["result"]) for m in self.db.builders(gid)) + self._auto_build(gid)
         return (f"【{cur.title}】{int(points)}/{cur.cost}（{pct}%）"
@@ -1424,7 +1489,7 @@ class MegumiService:
             return "今天已完成" if contributed else "今天还没做（发送「惠惠共建」）"
         if any(self.db.dex_best(gid, uid, v.name) is None for v in self._domain_gifts(done)):
             return "常规建筑全部建成，发送「惠惠共建」领取奖励"
-        return "全部建成" if "lab3" in done else "常规建筑全部建成，发送「惠惠研究院」查看升级"
+        return "今日已完成" if contributed else "常规建筑全部建成，发送「惠惠维护」参与周常"
 
     def _claim_gifts(self, gid: str, uid: str) -> list[str]:
         done = self.db.domain_done(gid)
@@ -1447,6 +1512,10 @@ class MegumiService:
         today = self.today()
         p = self.db.get_player(gid, uid, today)
         if p["cobuild_date"] == today:
+            if not self._current_build(gid):
+                gifts = self._claim_gifts(gid, uid)
+                if gifts:
+                    return msg("\n".join(gifts))
             line = self._progress_line(gid)
             return msg("你今天已经共建过了，明天再来吧！" + (f"\n正在建造{line}" if line else ""))
         lines = []
@@ -1458,7 +1527,7 @@ class MegumiService:
         finished = self.settle_domain(gid)
         cur = self._current_build(gid)
         if cur is None:
-            lines = self.domain_news(gid, finished) or ["常规建筑已经全部建成啦！发送「惠惠研究院」查看科技和升级。"]
+            lines = self.domain_news(gid, finished) or ["常规建筑已经全部建成啦！发送「惠惠维护」贡献周常，或去「惠惠研究院」查看科技。"]
             gifts = self._claim_gifts(gid, uid)
             if gifts:
                 self.db.update_player(gid, uid, name=name)
@@ -1532,7 +1601,7 @@ class MegumiService:
             return msg("\n".join(news + [f"你的建筑工名额已满（{len(mine)}/{slots}），"
                                          f"先发送「惠惠收工 #编号」换人。"]))
         r: DrawResult = row["result"]
-        self.db.update_megumi(draw_id, status="build", build_since=int(self.now().timestamp()), build_points=0)
+        self._start_worker(row)
         v = self.t.find(r.variant)
         bonus = f"（{v.name} +{self.dcfg('builder_bonus', 50)}%）" if v is not None and v.builder else ""
         text = (f"#{draw_id} {r.variant} 扛起工具去惠惠领域当建筑工了！力量 {r.stats.get('力量', 0)}，"
@@ -1581,10 +1650,12 @@ class MegumiService:
         rate = round(sum(self.builder_rate(m["result"]) for m in workers) + self._auto_build(gid), 1) if cur else 0
         mains = [b for b in builds if b.main and b.key in done]
         base = max(mains, key=lambda b: b.main, default=None)
-        upcoming = [b.title for b in builds if b.key not in done and (cur is None or b.key != cur.key)][:3]
+        pending = [b for b in builds if b.key not in done and (cur is None or b.key != cur.key)]
+        pending.sort(key=lambda b: b.key != d["focus_key"])
+        upcoming = [b.title for b in pending[:3]]
         current = None
         if cur is not None:
-            points = d["lab_progress"] if d["lab_target"] else d["progress"]
+            points = build_points(d)
             left = max(0.0, cur.cost - points)
             current = {"title": cur.title, "progress": int(points), "cost": cur.cost,
                        "pct": min(100, int(points * 100 / cur.cost)), "effect": self.rules.effect_text(cur),
@@ -1604,6 +1675,7 @@ class MegumiService:
         contrib = self.db.domain_contrib(gid)
         mine = [m for m in workers if m["user_id"] == uid]
         return Reply("domain", {
+            "prosperity": prosperity(sum(c["points"] for c in contrib), done, self.db.technologies(gid))[0],
             "owner": name, "base": base.title if base else "", "base_name": base.name if base else "",
             "done": sum(1 for b in builds if b.key in done) + lab_level, "total": len(builds) + 3,
             "rate": rate, "workers": len(workers), "current": current,

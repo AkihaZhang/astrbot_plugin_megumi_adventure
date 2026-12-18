@@ -53,8 +53,11 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
             "megumi_routes": ["惠惠派遣推荐", "惠惠派遣状态", "惠惠自动派遣"],
             "megumi_harvest": ["惠惠收获", "惠惠一键收获", "惠惠一键收获 再派遣"],
             "megumi_ledger": ["惠惠流水", "惠惠流水 2"],
-            "megumi_research": ["惠惠研究院", "惠惠科技", "惠惠研究院 升级", "惠惠共研", "惠惠研发 #2",
+            "megumi_research": ["惠惠研究院", "惠惠投票 自动研发", "惠惠科技", "惠惠研究院 升级", "惠惠共研", "惠惠研发 #2",
                                 "惠惠研究 语录附带 2", "惠惠撤研"],
+            "megumi_town": ["惠惠扩建", "惠惠扩建 农场", "惠惠自动建造", "惠惠研习#3", "惠惠学院 #3",
+                            "惠惠农场 收获", "惠惠神秘商店", "惠惠购买 旧车票", "惠惠远征 #1", "惠惠远征基地",
+                            "惠惠周常 领取", "惠惠维护", "惠惠纪念馆"],
             "megumi_boss": ["惠惠BOSS", "惠惠世界boss", "惠惠讨伐榜", "惠惠讨伐", "惠惠讨伐 #2 #3"],
             "megumi_voice_book": ["惠惠台词", "惠惠台词 #3"],
             "megumi_profile": ["惠惠主页", "惠惠主页 @乙(2)"],
@@ -230,3 +233,23 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("3/3", await self.send(cmd, "惠惠世界BOSS"))
         self.assertIn("2/3", await self.send(cmd, f"惠惠讨伐 #{i}"))
         self.assertIn("2/3", await self.send(cmd, "惠惠讨伐榜"))
+
+    async def test_town_commands_parse_and_replay(self):
+        self.db.domain_start("g", int(self.svc.now().timestamp()))
+        for key in ("base1", "academy", "farm", "market", "outpost", "lab1"):
+            self.db.domain_mark_done("g", key, 1)
+        i = self.give()
+        fn = self.plugin.megumi_town
+        self.assertIn("研习笔记 +2", await self.send(fn, "惠惠农场 收获"))
+        self.assertIn("需要 2 本", await self.send(fn, f"惠惠学院 #{i}"))
+        for invalid in ("1.0", "确认", "#2 #3", "#0", "#99999999999999999999999"):
+            await self.send(fn, "惠惠研习 " + invalid)
+        await self.send(fn, f"惠惠研习 #{i}", "2")
+        self.assertEqual(self.player()["notes"], 2)
+        self.assertIn("LV.1", await self.send(fn, f"惠惠研习#{i}", message_id=1234))
+        self.assertIn("已处理", await self.send(fn, f"惠惠研习#{i}", message_id=1234))
+        self.assertEqual(self.player()["notes"], 0)
+        self.assertIn("1 人", await self.send(fn, f"惠惠远征 #{i}"))
+        self.assertIn("1 人", await self.send(fn, "惠惠远征基地"))
+        self.assertIn("已投给", await self.send(self.plugin.megumi_research, "惠惠投票 自动建造"))
+        self.assertIn("惠惠研习", main.render.help_text("经营"))

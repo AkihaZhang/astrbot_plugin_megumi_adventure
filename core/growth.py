@@ -87,13 +87,21 @@ class Growth:
         if row[field] == day:
             return f"今天已经和这只惠惠{action}过了，明天再来吧。"
         cost = max(0, self.cfg("gift_cost", 2)) if present else 0
-        if cost > self.db.get_player(gid, uid, day)["crystals"]:
+        player = self.db.get_player(gid, uid, day)
+        flower = cost > 0 and player["flowers"] > 0
+        if flower:
+            self.db.update_player(gid, uid, flowers=player["flowers"] - 1)
+            cost = 0
+        if cost > player["crystals"]:
             return f"送礼需要 {cost} 结晶，当前余额不足。"
-        self.economy.change(gid, uid, -cost, f"送礼 #{row['id']}")
+        if cost:
+            self.economy.change(gid, uid, -cost, f"送礼 #{row['id']}")
         self.db.update_megumi(row["id"], **{field: day})
         value = self.bond(gid, row, 5 if present else 3)
         name = row["result"].variant
         lines = [f"#{row['id']} {name} · {relation(value)}" + (f" · 消耗 {cost} 结晶" if cost else "")]
+        if flower:
+            lines.append(f"使用花束 ×1，剩余 {player['flowers'] - 1} 束。")
         line = self.dialogue.interact(row, value, present, self.economy.now().date())
         if line:
             lines.append(f"「{line}」")

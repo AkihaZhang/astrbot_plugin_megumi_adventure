@@ -152,6 +152,16 @@ CREATE TABLE IF NOT EXISTS boss_member (
     attempts INTEGER NOT NULL,
     PRIMARY KEY (group_id, week, user_id)
 );
+CREATE TABLE IF NOT EXISTS voyage (
+    group_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    draw_id INTEGER NOT NULL,
+    variant TEXT NOT NULL,
+    score INTEGER NOT NULL CHECK(score > 0),
+    PRIMARY KEY (group_id, day, user_id),
+    UNIQUE (group_id, day, draw_id)
+);
 CREATE TABLE IF NOT EXISTS technology (
     group_id TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -176,6 +186,16 @@ CREATE TABLE IF NOT EXISTS domain_log (
 
 # 旧存档需要追加的字段：(表, 列, 定义)
 NEW_COLUMNS = [
+    ("domain", "focus_key", "TEXT NOT NULL DEFAULT ''"),
+    ("domain", "focus_progress", "REAL NOT NULL DEFAULT 0"),
+    ("megumi", "training", "INTEGER NOT NULL DEFAULT 0 CHECK(training BETWEEN 0 AND 3)"),
+    ("player", "flowers", "INTEGER NOT NULL DEFAULT 0 CHECK(flowers >= 0)"),
+    ("player", "notes", "INTEGER NOT NULL DEFAULT 0 CHECK(notes >= 0)"),
+    ("player", "farm_day", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "market_week", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "market_bought", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "weekly_claim", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "tech_vote", "TEXT NOT NULL DEFAULT ''"),
     ("player", "experience", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "bond", "INTEGER NOT NULL DEFAULT 0"),
     ("megumi", "interact_day", "TEXT NOT NULL DEFAULT ''"),

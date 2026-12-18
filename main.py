@@ -265,7 +265,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^我的惠惠(?:\s+.*)?$")
     async def my_megumi(self, event: AstrMessageEvent):
-        """查看收藏"""
+        """查看伙伴五维、状态和收藏，可按力量或智力等属性排序"""
         if not (gid := self._gid(event)):
             return
         uid, name = self._who(event)
@@ -575,9 +575,9 @@ class MegumiAdventure(Star):
         reply = await self._action(event, self.svc.interact, gid, uid, i, text.startswith("惠惠送礼"))
         yield await self._reply(event, reply)
 
-    @filter.regex(r"^惠惠(?:研究院|科技|研究|共研|研发|撤研)(?:\s+.*|#?\d+)?$")
+    @filter.regex(r"^惠惠(?:研究院|科技|研究|共研|研发|撤研|投票)(?:\s+.*|#?\d+)?$")
     async def megumi_research(self, event: AstrMessageEvent):
-        """查看研究院、建造升级、选课题、共研、派驻或撤回队员"""
+        """查看研究院、建造升级、投票或选课题、共研、派驻或撤回队员"""
         if not (gid := self._gid(event)):
             return
         await self._touch(event, gid)
@@ -594,6 +594,20 @@ class MegumiAdventure(Star):
         yield await self._reply(event, reply)
 
     # ---------- 惠惠领域（共建） ----------
+
+    @filter.regex(commands.TOWN_PATTERN)
+    async def megumi_town(self, event: AstrMessageEvent):
+        """扩建、自动建造、农场、学院、神秘商店、远征、纪念馆和每周建设任务"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        parsed = commands.town(event.get_message_str())
+        if not parsed or self._targets(event):
+            yield self._usage(event, "用法请查看「惠惠帮助 经营」，无需 @ 其他人。")
+            return
+        uid, name = self._who(event)
+        reply = await self._action(event, self.svc.town, gid, uid, name, *parsed)
+        yield await self._reply(event, reply)
 
     @filter.regex(r"^惠惠共建$")
     async def megumi_cobuild(self, event: AstrMessageEvent):

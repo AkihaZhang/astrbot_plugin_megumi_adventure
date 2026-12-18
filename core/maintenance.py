@@ -53,6 +53,8 @@ def config_issues(cfg) -> list[str]:
         except (TypeError, ValueError, OverflowError):
             bad.append(key)
     limits = {
+        "domain": {"weekly_goal": (1, None), "farm_days": (1, 7),
+                   **{f"cost_{k}": (1, None) for k in ("farm", "academy", "market", "outpost", "museum")}},
         "boss": {"daily_limit": (1, 99), "hp_per_day": (1, 1000000)},
         "growth": {"gift_cost": (0, None), "bond_rate": (0, 100), "cat_speed": (0, 90),
                    "maid_crystal": (0, 100), "nurse_retry": (0, 100), "tavern_discount": (0, None)},

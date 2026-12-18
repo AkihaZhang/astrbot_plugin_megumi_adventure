@@ -83,12 +83,14 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
     items = []
     for row in matches[start:start + PAGE_SIZE]:
         result = row["result"]
-        label = f"{sort} {score(row)}" if sort in (*STAT_NAMES, "战力", "羁绊") else ""
+        label = f"{sort} {score(row)}" if sort in ("战力", "羁绊") else ""
         items.append({"id": row["id"], "variant": result.variant, "tier": result.tier,
-                      "level": result.level, "marks": marks(row, label), "status": status(row, now)})
+                      "level": result.level, "marks": marks(row, label), "status": status(row, now),
+                      "stats": {k: result.stats.get(k, 0) for k in STAT_NAMES}})
     hint = "惠惠详情 #编号"
     if page < pages:
         hint = " ".join(["下一页", "我的惠惠", *terms, str(page + 1)])
     summary = "筛选结果" if filters else "共"
-    return {"items": items, "page_info": f"{summary} {len(matches)} 只 · {page}/{pages} 页",
+    return {"stat_names": STAT_NAMES, "sort_stat": sort if sort in STAT_NAMES else "",
+            "items": items, "page_info": f"{summary} {len(matches)} 只 · {page}/{pages} 页",
             "hint": hint, "heading": "我的惠惠" + (" · " + " ".join(terms) if terms else "")}

@@ -35,6 +35,17 @@ def decompose(text: str) -> tuple[int | None, bool]:
     return _number(match), bool(match and match[2])
 
 
+TOWN_PATTERN = r"^惠惠(扩建|自动建造|农场|学院|研习|神秘商店|购买|远征基地|远征|纪念馆|周常|维护)(\s+.*|#?\d+)?$"
+
+
+def town(text: str) -> tuple[str, str] | None:
+    match = re.fullmatch(TOWN_PATTERN, text.strip())
+    if not match:
+        return None
+    action = "远征" if match[1] == "远征基地" else match[1]
+    return action, (match[2] or "").strip()
+
+
 def boss_team(text: str) -> list[int] | None:
     """空列表表示自动组队。解析错误不能退回自动出战。"""
     if not text.strip():

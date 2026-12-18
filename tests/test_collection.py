@@ -63,3 +63,33 @@ class CollectionTest(unittest.TestCase):
         self.svc.gift("g", "u", i, "v")
         row = self.db.get_megumi("g", i)
         self.assertEqual((row["user_id"], row["favorite"], row["locked"]), ("v", False, False))
+
+    def test_each_card_displays_real_stats_in_all_modes(self):
+        from core import pilcards
+        self.give("R", power=1)
+        i = self.give("SSR", "SSS")
+        card = self.db.get_megumi("g", i)["result"]
+        card.stats = {"魅力": 4, "智力": 10, "体力": 6, "速度": 5, "力量": 8}
+        self.db.update_megumi(i, result=card, status="research", favorite=True, locked=True)
+        for query in ("", "SSR", "智力", "研发中 力量"):
+            reply = self.view(query)
+            template, data = cards.build(reply)
+            self.assertEqual(data["stat_names"], ["力量", "智力", "体力", "速度", "魅力"])
+            self.assertEqual(data["items"][0]["stats"], card.stats)
+            self.assertEqual(data["sort_stat"], query.split()[-1] if query and query != "SSR" else "")
+            self.assertIn("it.stats", template)
+            text = render.to_text(reply)
+            self.assertIn("力量 8  智力 10  体力 6  速度 5  魅力 4", text)
+            self.assertIn("收藏 · 锁定", text)
+            self.assertIn("研发中", text)
+            self.assertTrue(pilcards.render(reply))
+        self.assertEqual(self.view().data["items"][1]["stats"]["力量"], 1)
+
+    def test_collection_matches_detail_across_pages(self):
+        for n in range(16):
+            self.give("R", power=n % 10 + 1)
+        for page in ("力量 1", "力量 2"):
+            reply = self.view(page)
+            for row in reply.data["items"]:
+                detail = self.svc.detail("g", row["id"])
+                self.assertEqual(row["stats"], detail.data["result"].stats)

@@ -413,6 +413,41 @@
         "description": "惠惠酒馆 LV.4：招募栏位数",
         "default": 5
       },
+      "cost_farm": {
+        "type": "int",
+        "description": "惠惠农场 需要的建造值",
+        "default": 1200
+      },
+      "cost_academy": {
+        "type": "int",
+        "description": "惠惠学院 需要的建造值",
+        "default": 2000
+      },
+      "cost_market": {
+        "type": "int",
+        "description": "惠惠神秘商店 需要的建造值",
+        "default": 2800
+      },
+      "cost_outpost": {
+        "type": "int",
+        "description": "惠惠远征基地 需要的建造值",
+        "default": 3600
+      },
+      "cost_museum": {
+        "type": "int",
+        "description": "惠惠纪念馆 需要的建造值",
+        "default": 1000
+      },
+      "weekly_goal": {
+        "type": "int",
+        "description": "全群每周建设任务目标",
+        "default": 500
+      },
+      "farm_days": {
+        "type": "int",
+        "description": "农场最多积攒天数（1 至 7）",
+        "default": 3
+      },
       "cost_shrine": {
         "type": "int",
         "description": "惠惠神社 需要的建造值",

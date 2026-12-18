@@ -210,23 +210,45 @@ MEGUMI_TMPL = BASE_CSS + """
 """
 
 COLLECTION_TMPL = BASE_CSS + """
+<style>
+.roster .row {
+  grid-template-columns: 2.85rem 2.25rem minmax(0,1fr) repeat(5,2.28rem);
+  gap: .15rem .28rem; padding: .36rem 0; font-variant-numeric: tabular-nums;
+}
+.roster .labels { color: rgba(243,236,244,.68); font-size: .68rem; }
+.roster .number { text-align: center; font-weight: 700; }
+.roster .selected { color: #ffd98a; background: #f4c65619; border-radius: .25rem; }
+.roster .maximum { color: #ffd98a; }
+.roster .partner { display: flex; align-items: center; padding-left: .18rem; }
+.roster .partner b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; }
+.roster .lv { flex: none; }
+.roster .note { grid-column: 3/-1; padding-left: .18rem; color: rgba(243,236,244,.7); }
+.roster .card-id { overflow-wrap: anywhere; }
+</style>
 <div class="card r-{{ top }}">
-  <div class="head"><div>
+  <div class="head"><div style="flex:1">
     <div class="kicker">{{ heading }}</div>
     <div class="name">{% if title %}<span class="title">【{{ title }}】</span>{% endif %}{{ owner }}</div>
     <div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div>
   </div></div>
-  <div class="sec list">
+  <div class="sec list roster">
+    <div class="row labels"><span>编号</span><span class="number">稀有度</span><span style="padding-left:.18rem">伙伴 / 强化</span>
+      {% for k in stat_names %}<span class="number{{ ' selected' if k == sort_stat }}">{{ k }}</span>{% endfor %}
+    </div>
     {% for it in items %}
-    <div class="row"><span class="muted">#{{ it.id }}</span><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
-      <span>{{ it.variant }}<span class="lv">强化 {{ it.level }}</span></span>
-      <span class="muted">{{ it.marks }}</span>
-      {% if it.status %}<span class="muted" style="grid-column:3/-1">{{ it.status }}</span>{% endif %}</div>
+    <div class="row"><span class="muted card-id">#{{ it.id }}</span><span class="pill p-{{ it.tier }}">{{ it.tier }}</span>
+      <span class="partner"><b>{{ it.variant }}</b><span class="lv">{{ it.level }}</span></span>
+      {% for k in stat_names %}
+      <span class="number{{ ' selected' if k == sort_stat }}{{ ' maximum' if it.stats[k] == 10 }}">{{ it.stats[k] }}</span>
+      {% endfor %}
+      {% if it.marks or it.status %}<span class="muted note">{{ it.marks }}{% if it.marks and it.status %} · {% endif %}{{ it.status }}</span>{% endif %}
+    </div>
     {% endfor %}
   </div>
   <div class="foot"><span>{{ page_info }}</span><span>{{ hint }}</span></div>
 </div>
 """
+
 
 DEX_TMPL = BASE_CSS + """
 <div class="card r-SR">
@@ -430,7 +452,9 @@ def _domain_data(d: dict) -> dict:
     if d["slots"]:
         names = "  ".join(f"#{m['id']} {m['variant']}（每小时 +{m['rate']:g}）" for m in d["mine"]) or "无"
         mine.append(f"你的建筑工 {len(d['mine'])}/{d['slots']}：{names}")
-    mine.append(f"今日共建：{'已完成' if d['cobuilt'] else '还没做'} · 你累计贡献 {d['my_points']}")
+    mine.append(d["prosperity"])
+    activity = "共建" if c else "维护"
+    mine.append(f"今日{activity}：{'已完成' if d['cobuilt'] else '还没做'} · 你累计贡献 {d['my_points']}")
     if d.get("upcoming"):
         mine.insert(0, "接下来：" + " → ".join(d["upcoming"]))
     news = [n.replace("🎉 ", "").replace("🎁 ", "").replace("🏰 ", "") for n in d.get("news") or []]
@@ -439,7 +463,7 @@ def _domain_data(d: dict) -> dict:
         "name": d["base_name"] or "惠惠领域（施工中）", "tags": tags, "news": news,
         "current": c, "eta": eta, "buildings": d["buildings"], "state_label": DOMAIN_STATE,
         "mine": mine, "rows": d["rows"], "owner": d["owner"], "top": "SSR",
-        "foot": "每天「惠惠共建」 · 「惠惠建造 #编号」派建筑工",
+        "foot": "惠惠扩建 · 惠惠自动建造 · 惠惠周常" if c else "惠惠维护 · 惠惠周常 · 惠惠纪念馆",
     }
 
 
@@ -508,7 +532,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
     """返回 (模板, 数据)；不适合出图的返回 None，调用方改用文字。"""
     d = reply.data
     match reply.kind:
-        case "profile" | "research" | "boss" | "voices":
+        case "profile" | "research" | "boss" | "voices" | "town":
             return SUMMARY_TMPL, d
         case "quote":
             return QUOTE_TMPL, d
