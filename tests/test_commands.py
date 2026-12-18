@@ -55,6 +55,8 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
             "megumi_ledger": ["惠惠流水", "惠惠流水 2"],
             "megumi_research": ["惠惠研究院", "惠惠科技", "惠惠研究院 升级", "惠惠共研", "惠惠研发 #2",
                                 "惠惠研究 语录附带 2", "惠惠撤研"],
+            "megumi_boss": ["惠惠BOSS", "惠惠世界boss", "惠惠讨伐榜", "惠惠讨伐", "惠惠讨伐 #2 #3"],
+            "megumi_voice_book": ["惠惠台词", "惠惠台词 #3"],
             "megumi_profile": ["惠惠主页", "惠惠主页 @乙(2)"],
             "megumi_interact": ["惠惠互动 #1", "惠惠送礼 #2"],
             "megumi_admin": ["惠惠管理 自检", "惠惠管理 流水 @乙(2)", "惠惠管理 备份"],
@@ -219,3 +221,12 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("冒险者", reply)
             self.assertEqual(reply.count("惠惠语录"), 1)
             self.assertNotIn("惠惠语录", await self.send(self.plugin.megumi_profile, "惠惠主页"))
+
+    async def test_boss_commands_are_explicit_and_strict(self):
+        i = self.give()
+        cmd = self.plugin.megumi_boss
+        for arg in ("#0", "不对", "1.5", f"#{i} #{i}", "#1 #2 #3 #4", "@乙(2)"):
+            self.assertIn("用法", await self.send(cmd, "惠惠讨伐 " + arg))
+        self.assertIn("3/3", await self.send(cmd, "惠惠世界BOSS"))
+        self.assertIn("2/3", await self.send(cmd, f"惠惠讨伐 #{i}"))
+        self.assertIn("2/3", await self.send(cmd, "惠惠讨伐榜"))

@@ -50,7 +50,8 @@ class Expedition:
 
 
 class Growth:
-    def __init__(self, db, economy, cfg):
+    def __init__(self, db, economy, cfg, dialogue):
+        self.dialogue = dialogue
         self.db, self.economy, self.cfg = db, economy, cfg
 
     def pct(self, key, default):
@@ -81,7 +82,7 @@ class Growth:
         day = self.economy.now().date().isoformat()
         field = "present_day" if present else "interact_day"
         action = "送礼" if present else "互动"
-        if row["bond"] >= 100:
+        if present and row["bond"] >= 100:
             return "羁绊已满，已解锁专属称号「羁绊之证」。"
         if row[field] == day:
             return f"今天已经和这只惠惠{action}过了，明天再来吧。"
@@ -93,22 +94,23 @@ class Growth:
         value = self.bond(gid, row, 5 if present else 3)
         name = row["result"].variant
         lines = [f"#{row['id']} {name} · {relation(value)}" + (f" · 消耗 {cost} 结晶" if cost else "")]
-        if value == 100:
+        line = self.dialogue.interact(row, value, present, self.economy.now().date())
+        if line:
+            lines.append(f"「{line}」")
+        if row["bond"] < 100 and value == 100:
             lines.append("解锁金色边框和专属称号，发送「惠惠称号 羁绊之证」佩戴。")
-        elif value >= 95:
+        elif row["bond"] < 95 <= value:
             lines.append("挚友事件 · 回程时，你在背包里发现一张手绘星图，旁边还标着下次见面的日期。")
-        elif value >= 90:
+        elif row["bond"] < 90 <= value:
             lines.append("挚友事件 · 她给最亮的星星取了你们小队的名字。")
-        elif value >= 80:
+        elif row["bond"] < 80 <= value:
             lines.append("挚友事件 · 她在营地悄悄为你留了一个看流星的位置。")
-        elif value >= 60:
-            lines.append("「就像上次那样，你看地图，我来带路！」")
-        elif value >= 40:
-            lines.append("「要看看我写的旅行日记吗？」发送「惠惠详情 #编号」查看羁绊档案。")
-        elif value >= 20:
-            lines.append("「今天也来啦！我已经认得你的脚步声了。」")
-        else:
-            lines.append("她收下礼物，向你轻轻点头。" if present else "她抬起头，向你挥了挥手。")
+        elif row["bond"] < 60 <= value:
+            lines.append("已解锁亲密台词，派遣加成可在详情中查看。")
+        elif row["bond"] < 40 <= value:
+            lines.append(f"发送「惠惠详情 #{row['id']}」查看羁绊档案。")
+        elif row["bond"] < 20 <= value:
+            lines.append(f"发送「惠惠台词 #{row['id']}」查看解锁的台词。")
         return "\n".join(lines)
 
     def expedition(self, row):

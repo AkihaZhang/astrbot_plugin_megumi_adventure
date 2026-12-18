@@ -35,6 +35,19 @@ def decompose(text: str) -> tuple[int | None, bool]:
     return _number(match), bool(match and match[2])
 
 
+def boss_team(text: str) -> list[int] | None:
+    """空列表表示自动组队。解析错误不能退回自动出战。"""
+    if not text.strip():
+        return []
+    parts = re.split(r"(?:\s*[,，]\s*|\s+)", text.strip())
+    if len(parts) > 3:
+        return None
+    ids = [card_id(part) for part in parts]
+    if None in ids or len(ids) != len(set(ids)):
+        return None
+    return ids
+
+
 def dispatch(text: str) -> tuple[int | None, str]:
     match = re.fullmatch(_CARD + r"\s*([^\d\s#].*)?", text.strip())
     return _number(match), (match[2] or "") if match else ""

@@ -53,6 +53,7 @@ def config_issues(cfg) -> list[str]:
         except (TypeError, ValueError, OverflowError):
             bad.append(key)
     limits = {
+        "boss": {"daily_limit": (1, 99), "hp_per_day": (1, 1000000)},
         "growth": {"gift_cost": (0, None), "bond_rate": (0, 100), "cat_speed": (0, 90),
                    "maid_crystal": (0, 100), "nurse_retry": (0, 100), "tavern_discount": (0, None)},
         "research": {"daily_points": (1, None), "per_intelligence": (0, None), "researcher_bonus": (0, None),

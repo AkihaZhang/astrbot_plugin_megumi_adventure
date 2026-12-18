@@ -319,9 +319,9 @@ def traits_block(p: Painter, y, data) -> int:
         trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", "强化到 SS 解锁", locked=True)
     y += h + gap
     if r.get("burst") is not None:
-        y += trait_box(p, x0, y, x1, "爆裂值", "", burst=(data.get("burst_tier", ""), r["burst"]))
+        y += trait_box(p, x0, y, x1, "潜能值", "", burst=(data.get("burst_tier", ""), r["burst"]))
     else:
-        y += trait_box(p, x0, y, x1, "爆裂值", "强化到 SSS 解锁", locked=True)
+        y += trait_box(p, x0, y, x1, "潜能值", "强化到 SSS 解锁", locked=True)
     y += rem(0.8)
     p.line(y)
     return y

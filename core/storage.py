@@ -421,6 +421,8 @@ class Storage:
             self._conn.execute("SELECT message_id FROM handled_message LIMIT 0")
             self._conn.execute("SELECT lab_target,lab_progress,tech_key,tech_progress FROM domain LIMIT 0")
             self._conn.execute("SELECT key,done_at FROM technology LIMIT 0")
+            self._conn.execute("SELECT week,kind,hp,max_hp FROM world_boss LIMIT 0")
+            self._conn.execute("SELECT week,day,attempts,damage FROM boss_member LIMIT 0")
             return [r[0] for r in self._conn.execute("PRAGMA quick_check")] == ["ok"]
 
     def backup_to(self, path: str | Path) -> None:
@@ -474,6 +476,49 @@ class Storage:
         with self.transaction():
             self._conn.execute("UPDATE domain SET progress=?, last_settle=? WHERE group_id=?",
                                (progress, last_settle, gid))
+
+    # ---------- 每周讨伐 ----------
+
+    def active_count(self, gid: str, start: str, today: str) -> int:
+        """按最近七天的主动操作去重。被动获得奖励不计入活跃。"""
+        with self._lock:
+            return self._conn.execute("""
+                SELECT COUNT(*) FROM (
+                    SELECT user_id FROM player WHERE group_id=:gid AND
+                        (last_date BETWEEN :start AND :today OR task_date BETWEEN :start AND :today
+                         OR cobuild_date BETWEEN :start AND :today OR research_date BETWEEN :start AND :today
+                         OR duel_date BETWEEN :start AND :today OR tavern_date BETWEEN :start AND :today)
+                    UNION SELECT user_id FROM boss_member WHERE group_id=:gid AND day BETWEEN :start AND :today
+                    UNION SELECT user_id FROM megumi WHERE group_id=:gid AND
+                        (present_day BETWEEN :start AND :today OR interact_day BETWEEN :start AND :today)
+                )""", {"gid": gid, "start": start, "today": today}).fetchone()[0]
+
+    def boss_get(self, gid, week):
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM world_boss WHERE group_id=? AND week=?", (gid, week)).fetchone()
+            return dict(row) if row else None
+
+    def boss_start(self, gid, week, kind, hp):
+        with self.transaction():
+            self._conn.execute("INSERT INTO world_boss (group_id,week,kind,max_hp,hp) VALUES (?,?,?,?,?)",
+                               (gid, week, kind, hp, hp))
+
+    def boss_members(self, gid, week):
+        with self._lock:
+            rows = self._conn.execute("""
+                SELECT m.*, p.name FROM boss_member m LEFT JOIN player p
+                  ON m.group_id=p.group_id AND m.user_id=p.user_id
+                WHERE m.group_id=? AND m.week=? ORDER BY m.damage DESC, m.user_id""", (gid, week))
+            return {r["user_id"]: dict(r) for r in rows}
+
+    def boss_hit(self, gid, week, uid, hp, damage, day, attempts):
+        with self.transaction():
+            self._conn.execute("UPDATE world_boss SET hp=? WHERE group_id=? AND week=?", (hp, gid, week))
+            self._conn.execute("""
+                INSERT INTO boss_member (group_id,week,user_id,damage,day,attempts) VALUES (?,?,?,?,?,?)
+                ON CONFLICT(group_id,week,user_id) DO UPDATE SET
+                  damage=excluded.damage, day=excluded.day, attempts=excluded.attempts""",
+                (gid, week, uid, damage, day, attempts))
 
     def set_lab_build(self, gid: str, target: int, points: float) -> None:
         with self.transaction():

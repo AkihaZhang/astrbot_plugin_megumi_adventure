@@ -3,6 +3,7 @@
 from collections.abc import Callable
 
 from .commands import count
+from .legacy import variant_name
 from .gacha import LEVELS, STAT_NAMES, TIERS, DrawResult
 
 PAGE_SIZE = 15
@@ -47,6 +48,7 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
             if page is not None or not word.isdecimal() or not (page := count(word)):
                 raise ValueError("请只填一个正整数页码，例如「我的惠惠 2」。")
             continue
+        word = variant_name(word)
         terms.append(word)
         if word in (*STAT_NAMES, "战力", "稀有度", "强化", "编号", "羁绊"):
             if sort:

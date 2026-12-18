@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
+from .legacy import variant_name
+
 # 稀有度：每个变体固定。常驻 R/SR/SSR，隐藏款 UR
 TIERS = ["R", "SR", "SSR", "UR"]
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
@@ -20,8 +22,8 @@ STAT_NAMES = ["力量", "智力", "体力", "速度", "魅力"]
 STAT_MAX = 10
 # 稀有度越高，五维初始随机范围越高；每强化一级五维各 +1
 STAT_RANGE = {"R": (1, 6), "SR": (2, 7), "SSR": (3, 8), "UR": (4, 9)}
-# 爆裂值档位：(上限, 名称)
-BURST_TIERS = [(20, "微弱"), (40, "普通"), (60, "充盈"), (80, "澎湃"), (100, "⭐爆裂")]
+# 潜能值档位：(上限, 名称)
+BURST_TIERS = [(20, "微弱"), (40, "普通"), (60, "充盈"), (80, "澎湃"), (100, "⭐极致")]
 TOP_BURST_TIER = BURST_TIERS[-1][1]
 DEFAULT_WEIGHTS = {"R": 83.5, "SR": 15.0, "SSR": 1.5}
 
@@ -159,6 +161,7 @@ class Templates:
     rewards: list[Variant] = field(default_factory=list)  # 惠惠领域送的变体
     builds: list[Build] = field(default_factory=list)  # 惠惠领域的建造顺序
     tavern: list[Variant] = field(default_factory=list)  # 惠惠酒馆专属变体
+    voices: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str | Path) -> Templates:
@@ -185,6 +188,8 @@ class Templates:
         if lore_path.exists():
             raw = json.loads(lore_path.read_text(encoding="utf-8"))
             lore = {k: v for k, v in raw.items() if not k.startswith("_") and isinstance(v, dict)}
+        voice_path = Path(path).with_name("voices.json")
+        voices = json.loads(voice_path.read_text(encoding="utf-8")) if voice_path.exists() else {}
         domain_path = Path(path).with_name("domain.json")
         builds = []
         if domain_path.exists():
@@ -201,6 +206,7 @@ class Templates:
             rewards,
             builds,
             tavern,
+            voices,
         )
 
     def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
@@ -237,7 +243,7 @@ class Templates:
 
     def find(self, name: str) -> Variant | None:
         """按名字查变体，"龙女" 和 "龙女惠惠" 都能找到。"""
-        name = name.strip()
+        name = variant_name(name.strip())
         for v in self.all_variants():
             if name in (v.name, short_name(v.name)):
                 return v
@@ -283,7 +289,7 @@ class DrawResult:
     personality: str | None = None  # 强化到 S 解锁
     affection: int | None = None  # 强化到 SS 解锁，好感度 %
     courage: int | None = None  # 强化到 SS 解锁，胆量 %
-    burst: int | None = None  # 强化到 SSS 解锁，爆裂值
+    burst: int | None = None  # 强化到 SSS 解锁，潜能值
     pity_triggered: bool = False
     hidden: bool = False
     wished: bool = False
@@ -395,7 +401,7 @@ class GachaEngine:
         }
 
     def _unlock_traits(self, r: DrawResult) -> list[str]:
-        """按强化等级补齐性格、好感度、爆裂值，返回这次新出现的项。"""
+        """按强化等级补齐性格、好感度、潜能值，返回这次新出现的项。"""
         new = []
         if r.rank >= LEVEL_RANK["S"] and r.personality is None:
             r.personality = self.rng.choice(self.t.personalities)
@@ -406,7 +412,7 @@ class GachaEngine:
             new.append(f"好感度 {r.affection}% / 胆量 {r.courage}%")
         if r.rank >= LEVEL_RANK["SSS"] and r.burst is None:
             r.burst = self.rng.randint(1, 100)
-            new.append(f"爆裂值 {r.burst}（{r.burst_tier}）")
+            new.append(f"潜能值 {r.burst}（{r.burst_tier}）")
         return new
 
     def build(self, variant: Variant, level: str = "A", pity_triggered: bool = False) -> DrawResult:

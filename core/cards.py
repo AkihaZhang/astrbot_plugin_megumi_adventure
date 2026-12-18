@@ -191,11 +191,11 @@ MEGUMI_TMPL = BASE_CSS + """
       <div class="trait locked"><div class="k">好感度 / 胆量</div><div class="v">强化到 SS 解锁</div></div>
     {% endif %}
     {% if r.burst is not none %}
-      <div class="trait wide"><div class="k">爆裂值</div>
+      <div class="trait wide"><div class="k">潜能值</div>
         <div class="burst"><b>{{ r.burst }}</b><span>{{ burst_tier }}</span></div>
         <div class="meter"><i style="width: {{ r.burst }}%"></i></div></div>
     {% else %}
-      <div class="trait wide locked"><div class="k">爆裂值</div><div class="v">强化到 SSS 解锁</div></div>
+      <div class="trait wide locked"><div class="k">潜能值</div><div class="v">强化到 SSS 解锁</div></div>
     {% endif %}
   </div>
   {% if r.line %}<div class="quote">「{{ r.line }}」</div>{% endif %}
@@ -508,7 +508,7 @@ def build(reply: Reply) -> tuple[str, dict] | None:
     """返回 (模板, 数据)；不适合出图的返回 None，调用方改用文字。"""
     d = reply.data
     match reply.kind:
-        case "profile" | "research":
+        case "profile" | "research" | "boss" | "voices":
             return SUMMARY_TMPL, d
         case "quote":
             return QUOTE_TMPL, d

@@ -17,7 +17,10 @@ from functools import wraps
 from typing import Any
 
 from . import collection as inventory
+from .boss import WorldBoss
+from .legacy import OLD_TITLES
 from .commands import MAX_EXCHANGE, MAX_GRANT, MAX_MULTI
+from .dialogue import Dialogue
 from .dispatch import recommend, reward
 from .domain import EFFECT_TEXT, DomainRules, bonuses, work_periods
 from .economy import Economy
@@ -135,8 +138,10 @@ class MegumiService:
         self.quote_rng = random.Random()
         self._quote_last: dict[str, float] = {}
         self.rules = DomainRules(templates, self.dcfg)
-        self.growth = Growth(storage, self.economy, self.gcfg)
+        self.dialogue = Dialogue(templates)
+        self.growth = Growth(storage, self.economy, self.gcfg, self.dialogue)
         self.lab = Research(storage, self.rcfg, self._give_researcher, self.growth.xp)
+        self.world = WorldBoss(storage, self.economy, templates, self._group_cfg)
         self.catalog = Tavern(storage, templates, self.tcfg)
         self._last_draw: dict[tuple[str, str], float] = {}
         self._group_hits: dict[str, deque] = {}
@@ -255,9 +260,8 @@ class MegumiService:
             self.db.log_draw(gid, uid, today, final, outcome)
         # 下面这些只用于这次显示，不存
         final.pity_triggered, final.wished = drawn.pity_triggered, drawn.wished
-        if outcome != "new":
-            final.line = drawn.line
         old_best = self.db.dex_best(gid, uid, drawn.variant)
+        final.line = self.dialogue.encounter(final, old_best is None and outcome == "new")
         first = self.db.add_dex(gid, uid, drawn.variant, final.rank)
         return {"id": draw_id, "result": final, "outcome": outcome, "from_level": from_level,
                 "unlocked": unlocked, "first": first, "gain": gain, "news": news,
@@ -411,6 +415,7 @@ class MegumiService:
     @atomic
     def set_title(self, gid: str, uid: str, title: str) -> Reply:
         title = title.strip()
+        title = OLD_TITLES.get(title, title)
         if title in ("", "无", "取消"):
             self.db.update_player(gid, uid, title="")
             return msg("已取下称号。")
@@ -613,13 +618,19 @@ class MegumiService:
         bonus = f" · 派遣成功率 +{rate * 100:g}%" if rate else ""
         return [relation(row["bond"]) + bonus] + ([skill] if skill else [])
 
+    def voice_book(self, gid, uid, draw_id):
+        row = self.db.get_megumi(gid, draw_id)
+        if not row or row["user_id"] != uid:
+            return msg("请指定自己在本群的伙伴。用法：惠惠台词 #编号")
+        return Reply("voices", self.dialogue.archive(row), allow_quote=False)
+
     def detail(self, gid: str, draw_id: int) -> Reply:
         row = self.db.get_megumi(gid, draw_id)
         if row is None:
             return msg(f"本群没有编号 #{draw_id} 的惠惠。")
         now_ts = int(self.now().timestamp())
         return Reply("detail", {
-            "id": draw_id, "result": row["result"],
+            "id": draw_id, "result": self.dialogue.display(row, self.now().date()),
             "owner": self.db.player_name(gid, row["user_id"]),
             "status": self._status_label(row, now_ts), "region": self._region_name(row["result"]),
             "growth": self._growth_lines(row), "bonded": row["bond"] == 100,
@@ -748,7 +759,8 @@ class MegumiService:
         self.economy.change(gid, uid, -cost, f"重铸 #{draw_id}")
         achs = self.check_achievements(gid, uid, new)
         return Reply("detail", {
-            "id": draw_id, "result": new, "owner": self.db.player_name(gid, uid), "status": "",
+            "id": draw_id, "result": self.dialogue.display(dict(row, result=new), self.now().date()),
+            "owner": self.db.player_name(gid, uid), "status": "",
             "growth": self._growth_lines(row), "bonded": row["bond"] == 100,
             "headline": f"消耗 {cost} 个结晶重铸完成！属性总和 {old.stat_total} → {new.stat_total}",
             "achievements": achs,
@@ -1042,6 +1054,11 @@ class MegumiService:
             "event": ev.name if ev else "",
         })
 
+    @atomic
+    def boss(self, gid, uid, name, team=None) -> Reply:
+        result = self.world.run(gid, uid, name, team)
+        return msg(result) if isinstance(result, str) else Reply("boss", result, allow_quote=False)
+
     # ---------- 对决 ----------
 
     @staticmethod
@@ -1089,7 +1106,7 @@ class MegumiService:
                     notes.append(f"性格克制（{me.personality} 克 {other.personality}）+4")
             if me.burst and self.rng.random() < me.burst / 200:
                 power += 8
-                notes.append("爆裂暴击 +8")
+                notes.append("潜能暴击 +8")
             sides.append({"power": power, "notes": notes})
 
         win = self.cfg_int("duel_reward", 3)
@@ -1240,7 +1257,9 @@ class MegumiService:
             return None
         v = self.quote_rng.choice(pool)
         self._quote_last[gid] = now
-        return Reply("quote", {"variant": v.name, "line": self.quote_rng.choice(v.lines), "top": v.tier}, at=False)
+        voice = self.t.voices.get(v.name, {})
+        pool = [voice[k] for k in ("idle", "chat") if voice.get(k)] or v.lines
+        return Reply("quote", {"variant": v.name, "line": self.quote_rng.choice(pool), "top": v.tier}, at=False)
 
     def _give_researcher(self, gid, uid):
         variant = self.t.find(RESEARCHER)

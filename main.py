@@ -517,6 +517,23 @@ class MegumiAdventure(Star):
             return
         yield await self._reply(event, reply)
 
+    @filter.regex(r"^惠惠(?:(?:世界)?[Bb][Oo][Ss][Ss]|首领|讨伐榜|讨伐(?:\s.*|#.*)?)$")
+    async def megumi_boss(self, event: AstrMessageEvent):
+        """每周世界 BOSS，惠惠讨伐自动出战或指定一至三只空闲伙伴"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        uid, name = self._who(event)
+        text = event.get_message_str().strip()
+        team = None
+        if text.startswith("惠惠讨伐") and text != "惠惠讨伐榜":
+            team = commands.boss_team(text[4:])
+            if team is None or self._targets(event):
+                yield self._usage(event, "用法：惠惠讨伐 或 惠惠讨伐 #1 #2 #3，请勿重复编号。")
+                return
+        reply = await self._action(event, self.svc.boss, gid, uid, name, team)
+        yield await self._reply(event, reply)
+
     @filter.regex(r"^惠惠主页(?:\s+.*|@.*)?$")
     async def megumi_profile(self, event: AstrMessageEvent):
         """查看自己或一位群友的冒险者主页"""
@@ -529,6 +546,19 @@ class MegumiAdventure(Star):
             return
         uid, name = (targets[0], "") if targets else self._who(event)
         yield await self._reply(event, await self._call(self.svc.profile, gid, uid, name))
+
+    @filter.regex(r"^惠惠台词(?:\s+.*|#?\d+)?$")
+    async def megumi_voice_book(self, event: AstrMessageEvent):
+        """查看自己伙伴的已解锁台词"""
+        if not (gid := self._gid(event)):
+            return
+        await self._touch(event, gid)
+        uid, _ = self._who(event)
+        i = commands.card_id(self._text(event)[4:])
+        if i is None:
+            yield self._usage(event, "惠惠台词 #编号")
+            return
+        yield await self._reply(event, await self._call(self.svc.voice_book, gid, uid, i))
 
     @filter.regex(r"^惠惠(?:互动|送礼)(?:\s+.*|#?\d+)?$")
     async def megumi_interact(self, event: AstrMessageEvent):

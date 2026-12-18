@@ -425,6 +425,28 @@
       }
     }
   },
+  "boss": {
+    "type": "object",
+    "description": "每周世界 BOSS",
+    "hint": "按插件时区周一零点刷新。每群首次查看或挑战时按最近 7 天的活跃人数和当周剩余天数确定血量。",
+    "items": {
+      "enable": {
+        "type": "bool",
+        "description": "开启世界首领讨伐",
+        "default": true
+      },
+      "daily_limit": {
+        "type": "int",
+        "description": "每人每日讨伐次数（1 至 99）",
+        "default": 3
+      },
+      "hp_per_day": {
+        "type": "int",
+        "description": "单人每天的基础生命值（1 至 1000000，下一次刷新起生效）",
+        "default": 750
+      }
+    }
+  },
   "research": {
     "type": "object",
     "description": "惠惠研究院",

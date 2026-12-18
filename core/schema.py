@@ -1,7 +1,34 @@
 """SQLite 表定义和旧库升级。新增列和对应的数据回填必须一起提交。"""
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+
+from .legacy import GODDESS, OLD_GODDESS, OLD_TITLES
+
+
+def _rename_legacy_content(conn):
+    """保留卡号和隐藏款的最高图鉴等级，佩戴中的称号跟随改名。"""
+    if conn.execute("SELECT 1 FROM meta WHERE key='names_v260'").fetchone():
+        return
+    rows = conn.execute("SELECT id, data_json FROM megumi WHERE variant=?", (OLD_GODDESS,)).fetchall()
+    for draw_id, raw in rows:
+        data = json.loads(raw)
+        data["variant"] = GODDESS
+        conn.execute("UPDATE megumi SET variant=?, data_json=? WHERE id=?",
+                     (GODDESS, json.dumps(data, ensure_ascii=False), draw_id))
+    conn.execute(
+        "INSERT INTO dex(group_id, user_id, variant, best_rank)"
+        " SELECT group_id, user_id, ?, best_rank FROM dex WHERE variant=?"
+        " ON CONFLICT(group_id, user_id, variant) DO UPDATE SET best_rank=max(best_rank, excluded.best_rank)",
+        (GODDESS, OLD_GODDESS),
+    )
+    conn.execute("DELETE FROM dex WHERE variant=?", (OLD_GODDESS,))
+    conn.execute("UPDATE draw_log SET variant=? WHERE variant=?", (GODDESS, OLD_GODDESS))
+    for old, new in OLD_TITLES.items():
+        conn.execute("UPDATE player SET title=? WHERE title=?", (new, old))
+    conn.execute("INSERT INTO meta(key, value) VALUES ('names_v260', '1')")
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS megumi (
@@ -106,6 +133,24 @@ CREATE TABLE IF NOT EXISTS domain (
     progress    REAL NOT NULL DEFAULT 0,
     last_settle INTEGER NOT NULL DEFAULT 0,
     started_at  INTEGER NOT NULL DEFAULT 0
+);
+-- 每群每周首次查看时锁定首领和难度，击败时在同一事务中发奖。
+CREATE TABLE IF NOT EXISTS world_boss (
+    group_id TEXT NOT NULL,
+    week TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    max_hp INTEGER NOT NULL CHECK(max_hp > 0),
+    hp INTEGER NOT NULL CHECK(hp BETWEEN 0 AND max_hp),
+    PRIMARY KEY (group_id, week)
+);
+CREATE TABLE IF NOT EXISTS boss_member (
+    group_id TEXT NOT NULL,
+    week TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    damage INTEGER NOT NULL CHECK(damage > 0),
+    day TEXT NOT NULL,
+    attempts INTEGER NOT NULL,
+    PRIMARY KEY (group_id, week, user_id)
 );
 CREATE TABLE IF NOT EXISTS technology (
     group_id TEXT NOT NULL,
@@ -227,4 +272,5 @@ def initialize_schema(conn: sqlite3.Connection, tz=None) -> None:
             )
         if "experience" not in existing["player"]:
             conn.execute("UPDATE player SET experience=total_draws+3*dispatch_done")
+        _rename_legacy_content(conn)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_megumi_day ON megumi (group_id, draw_date)")

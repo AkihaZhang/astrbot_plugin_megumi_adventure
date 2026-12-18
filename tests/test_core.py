@@ -76,7 +76,7 @@ class GachaTest(unittest.TestCase):
         self.assertEqual((r.tier, r.pity_triggered, lucky.next_pity(30, r)), ("SSR", False, 0))
 
     def test_new_draw_ranges(self):
-        """新抽到的都是强化 A：五维按稀有度的范围，还没有性格、好感度、爆裂值。"""
+        """新抽到的都是强化 A：五维按稀有度的范围，还没有性格、好感度、潜能值。"""
         rng = random.Random(3)
         for tier in ("R", "SR", "SSR"):
             eng = GachaEngine(T, weights=ONLY[tier], pity_threshold=0, hidden_rate=0, rng=rng)
@@ -164,7 +164,7 @@ class GachaTest(unittest.TestCase):
     def test_burst_tier(self):
         self.assertEqual(burst_tier(1), "微弱")
         self.assertEqual(burst_tier(50), "充盈")
-        self.assertEqual(burst_tier(100), "⭐爆裂")
+        self.assertEqual(burst_tier(100), "⭐极致")
 
 
 class Clock:
@@ -1245,10 +1245,10 @@ class ServiceTest(unittest.TestCase):
             return o >= 0x1F000 or 0x2300 <= o < 0x2400 or 0x2600 <= o < 0x2800 or 0x2B00 <= o < 0x2C00 \
                 or c in "\ufe0f\u200d"
 
-        static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json", "domain.json")]
+        static = [(ROOT / "resources" / n).read_text(encoding="utf-8") for n in ("templates.json", "lore.json", "domain.json", "voices.json")]
         static.extend((ROOT / "core" / name).read_text(encoding="utf-8")
                       for name in ("service.py", "domain.py", "progress.py", "tavern.py", "collection.py", "dispatch.py",
-                                   "growth.py", "research.py"))
+                                   "growth.py", "research.py", "boss.py", "dialogue.py"))
         need = {c for t in static for c in t if ord(c) > 0x7F and not is_emoji(c)}
         need |= {c for t in drawn for c in t if not c.isspace()}  # 卡片上实际画出来的字，一个都不能缺
         for fn in ("NotoSansSC-Subset-Regular.ttf", "NotoSansSC-Subset-Bold.ttf"):
