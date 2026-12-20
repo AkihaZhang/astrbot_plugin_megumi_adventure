@@ -14,6 +14,7 @@ from . import portraits, radar
 from .gacha import MAP_H, MAP_W, STAT_NAMES, TIERS, DrawResult
 from .render import draw_extras, draw_footer, multi_note, multi_summary, tavern_foot
 from .service import Reply
+from .stars import stars
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
 MAP_PATH = Path(__file__).resolve().parent.parent / "resources" / "map.png"
@@ -158,7 +159,20 @@ SUMMARY_TMPL = BASE_CSS + """
   {% for title, rows in sections %}
     <div class="sec">
       <div style="font-weight:700;color:var(--ac);font-size:0.8rem">{{ title }}</div>
+      {% if comparisons and title in comparisons %}
+      <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:.32rem;margin-top:.5rem;text-align:center">
+        {% for stat, old, new in comparisons[title] %}
+        <div style="background:#ffffff0c;border-radius:.4rem;padding:.42rem 0;font-size:.76rem">
+          {{ stat }}<br>
+          <b style="font-size:.99rem;color:{{ '#8ce5c2' if new > old else '#ff9e93' if new < old else '#dfd9e3' }}">
+            {{ old }} → {{ new }}
+          </b>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
       {% for line in rows %}<div style="font-size:0.76rem;margin-top:0.35rem">{{ line|e }}</div>{% endfor %}
+      {% endif %}
     </div>
   {% endfor %}
   <div class="foot">{{ foot }}</div>
@@ -542,6 +556,7 @@ def _multi_data(d: dict) -> dict:
     clean = lambda t: (t.replace("📜 ", "").replace("🏅 ", "").replace("💡 ", "").replace("✅ ", "")
                        .replace("🎉 ", "").replace("⭐", "★"))
     extras = [clean(x) for x in summary[1:] if x.startswith(("📜", "🏅", "💡", "✅", "🎉"))]
+    extras.extend(clean(x) for x in d.get("news", []) if clean(x) not in extras)
     foot = next((x for x in summary[1:] if "距保底" in x or "今日剩余" in x), "")
     where = f" · {d['best']['region']}" if d["best"].get("region") else ""
     data.update(
@@ -559,7 +574,7 @@ def tier_counts(counts: dict) -> list[dict]:
 
 
 def _megumi_data(r: DrawResult) -> dict:
-    tags = [f"强化 {r.level}"]
+    tags = [f"强化 {r.level} {stars(r.rank)}"]
     if r.hidden:
         tags.append("隐藏款")
     if r.festival:
@@ -587,7 +602,7 @@ def _build(reply: Reply) -> tuple[str, dict] | None:
             if d.get("compact"):
                 return None
             data = _megumi_data(d["result"])
-            again = d.get("outcome") in ("enhance", "max")
+            again = d.get("outcome") in ("enhance", "max", "star")
             kicker = (f"你在{d['region']}" if d.get("region") else "你从惠惠大陆") + ("又遇到了" if again else "抓到了")
             if d.get("source"):
                 kicker = f"你在{d['source']}招募了"

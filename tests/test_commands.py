@@ -45,6 +45,30 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
     def player(self, uid="1"):
         return self.db.get_player("g", uid, self.svc.today())
 
+    async def test_star_commands_parse_and_charge_once(self):
+        i = self.give()
+        handler = self.plugin.megumi_stars
+        for text in ("星辉", "资质列表", "资质 #1", "星迹 #1", "自动升星 关闭", "继承 #1 2", "性格重塑 #1"):
+            self.assertTrue(re.fullmatch(main.commands.STAR_PATTERN, "惠惠" + text))
+        for bad in ("升星 #1 2", "自动升星", "星辉 3", "升星 #1 万能 确认", "继承 #1 -2", "保留 #1 0",
+                    "潜能开发 #1 2", "性格重塑 #1 2", "资质列表 0", "升星 #1abc", "升星 #9223372036854775808"):
+            self.assertIn("用法", await self.send(handler, "惠惠" + bad))
+        self.assertEqual(self.player()["crystals"], 100)
+        self.db.update_player("g", "1", shards=50)
+        up = f"惠惠升星 #{i} 万能"
+        self.assertIn("专属", await self.send(handler, "惠惠星辉"))
+        self.assertIn("关闭", await self.send(handler, "惠惠自动升星 关闭"))
+        self.assertIn("25", await self.send(handler, up, message_id=1))
+        self.assertIn("已处理", await self.send(handler, up, message_id=1))
+        self.assertEqual(self.player()["shards"], 25)
+        balance = self.player()["crystals"]  # 首个 SSR 的图鉴成就可能已发奖
+        self.assertIn("原值未变", await self.send(handler, f"惠惠性格重塑 #{i}", message_id=2))
+        self.assertIn("已处理", await self.send(handler, f"惠惠性格重塑 #{i}", message_id=2))
+        self.assertEqual(self.player()["crystals"], balance - 20)
+        self.assertIn("性格重塑", await self.send(handler, f"惠惠资质 #{i}"))
+        self.assertIn("已保留", await self.send(handler, f"惠惠保留 #{i}"))
+        self.assertIn("暂无", await self.send(handler, "惠惠资质列表"))
+
     async def test_simulation_is_isolated_and_limited(self):
         self.plugin.config.update(hidden_rate=0, rate_r=100, rate_sr=0, rate_ssr=0,
                                   enable_festival=False, pity_threshold=5)

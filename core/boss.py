@@ -22,7 +22,7 @@ BOSSES = {
 def power(row, weakness):
     card = row["result"]
     return (card.stat_total + 3 * TIER_RANK[card.tier] + 2 * card.stats.get(weakness, 0)
-            + row["bond"] // 10 + academy.bonus(row, weakness))
+            + row["bond"] // 10 + academy.bonus(row, weakness) + (2 if card.rank >= 2 else 0))
 
 
 def select_kind(gid, monday):
@@ -104,6 +104,11 @@ class WorldBoss:
                 news.append(f"{captain}「{line}」")
             news.append("、".join(f"#{r['id']} {r['result'].variant}" for r in team) + f" · 造成 {damage:,} 伤害")
             reward = 3 * (min(3, (total + damage) // 1000) - min(3, total // 1000))
+            shards = int(total == 0) + int(total < 1000 <= total + damage)
+            if shards:
+                p = self.db.get_player(gid, uid, day)
+                self.db.update_player(gid, uid, shards=p["shards"] + shards)
+                news.append(f"个人贡献 · 万能星辉碎片 +{shards}")
             total += damage
             if reward:
                 self.economy.change(gid, uid, reward, "世界首领个人贡献")
@@ -121,7 +126,7 @@ class WorldBoss:
               f"弱点 · {weak}    参与 {len(members)} 人    距刷新 {remain}"]),
             ("我的战绩", [f"累计伤害 {total:,}    今日剩余 {max(0, limit-used)}/{limit} 次"]),
             ("伤害排行 · 前五名", ranking or ["暂无战绩，第一击交给你了。"]),
-            ("本周奖励", ["每 1,000 伤害 +3 结晶，最多 9 个。通关时参战者另得 10 结晶，全群玩家额外冒险 +1。"]),
+            ("本周奖励", ["首击、个人累计 1000 伤害各获 1 万能星辉碎片。", "每 1,000 伤害 +3 结晶，最多 9 个。通关时参战者另得 10 结晶，全群玩家额外冒险 +1。"]),
         ]
         return {
             "kicker": f"世界 BOSS · {week}", "name": title, "top": "SSR", "news": news,

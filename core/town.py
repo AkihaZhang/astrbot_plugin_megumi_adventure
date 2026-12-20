@@ -20,13 +20,15 @@ class Goods:
     flowers: int = 0
     notes: int = 0
     draws: int = 0
+    shards: int = 0
 
     @property
     def contents(self):
         return "、".join(f"{k} ×{n}" for k, n in
-                        (("花束", self.flowers), ("笔记", self.notes), ("额外冒险", self.draws)) if n)
+                        (("花束", self.flowers), ("笔记", self.notes), ("额外冒险", self.draws), ("万能星辉碎片", self.shards)) if n)
 
 
+SHARD = Goods("万能星辉碎片", 10, shards=1)
 GOODS = (
     Goods("风铃草", 3, flowers=2),
     Goods("课堂手稿", 5, notes=4),
@@ -176,7 +178,7 @@ class Town:
         offers = weekly_goods(monday)
         bought = set(p["market_bought"].split()) if p["market_week"] == week else set()
         if action == "购买":
-            item = next((x for x in offers if x.name == arg), None)
+            item = next((x for x in (*offers, SHARD) if x.name == arg), None)
             if not item:
                 return "请填写本周商品全名，发送「惠惠神秘商店」查看。"
             if item.name in bought:
@@ -187,14 +189,17 @@ class Town:
             self.economy.change(gid, uid, -item.price, "神秘商店 · " + item.name)
             self.db.update_player(gid, uid, market_week=week, market_bought=" ".join(sorted(bought)),
                                   flowers=p["flowers"] + item.flowers, notes=p["notes"] + item.notes,
-                                  bonus_draws=p["bonus_draws"] + item.draws)
+                                  bonus_draws=p["bonus_draws"] + item.draws, shards=p["shards"] + item.shards)
             return f"已购买{item.name}，花费 {item.price} 结晶，获得{item.contents}。结余 {p['crystals']-item.price} 结晶。"
         if arg:
             return "用法：惠惠购买 商品名"
         sections = [(item.name + (" · 已购买" if item.name in bought else f" · {item.price} 结晶"), [item.contents])
                     for item in offers]
+        sections.append((SHARD.name + (" · 已购买" if SHARD.name in bought else f" · {SHARD.price} 结晶"),
+                         ["固定商品，每周限购一片 · 惠惠购买 万能星辉碎片"]))
+        rotated = len(bought - {SHARD.name})
         example = next((x.name for x in offers if x.name not in bought), offers[0].name)
-        result = panel("惠惠神秘商店", f"{week} 当周    已购 {len(bought)}/3", 100 * len(bought) // 3,
+        result = panel("惠惠神秘商店", f"{week} 当周    轮换已购 {rotated}/3", 100 * rotated // 3,
                        sections + [("我的仓库", [stock(p), "每人每款限购一次，周一零点换货。"])],
                        f"惠惠购买 {example} · 惠惠流水", "SSR")
         result["offers"] = [x.name for x in offers]

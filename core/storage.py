@@ -27,6 +27,8 @@ LEDGER_PAGE_SIZE = 10
 MESSAGE_TTL = 7 * 86400
 
 PLAYER_DEFAULTS = {
+    "auto_star": 1, "free_reroll": 0, "shards": 0, "shard_week": "", "shard_dupes": 0,
+    "shard_voyages": 0, "defense_day": "", "defense_paid": 0,
     "flowers": 0, "notes": 0, "farm_day": "", "market_week": "", "market_bought": "",
     "weekly_claim": "", "tech_vote": "",
     "name": "", "pity": 0, "today_count": 0, "last_date": "", "crystals": 0,
@@ -225,6 +227,43 @@ class Storage:
         with self.transaction():
             sets = ", ".join(f"{k}=?" for k in fields)
             self._conn.execute(f"UPDATE megumi SET {sets} WHERE id=?", (*fields.values(), draw_id))
+
+    def starlight(self, gid, uid):
+        with self._lock:
+            return dict(self._conn.execute(
+                "SELECT variant, amount FROM starlight WHERE group_id=? AND user_id=? AND amount>0 ORDER BY variant",
+                (gid, uid),
+            ))
+
+    def set_starlight(self, gid, uid, variant, amount):
+        with self.transaction():
+            self._conn.execute("INSERT OR REPLACE INTO starlight VALUES (?,?,?,?)", (gid, uid, variant, amount))
+
+    def add_candidate(self, draw_id, kind, rank, value):
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        with self.transaction():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO aptitude(draw_id, kind, rank, payload) VALUES (?,?,?,?)",
+                (draw_id, kind, rank, raw),
+            )
+
+    def candidates(self, draw_id):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id,kind,rank,payload FROM aptitude WHERE draw_id=? ORDER BY id", (draw_id,)
+            )
+            return [dict(id=i, kind=k, rank=r, value=json.loads(v)) for i, k, r, v in rows]
+
+    def pending(self, gid, uid):
+        with self._lock:
+            return self._conn.execute(
+                "SELECT m.id, m.variant, count(*) FROM aptitude a JOIN megumi m ON m.id=a.draw_id"
+                " WHERE m.group_id=? AND m.user_id=? GROUP BY m.id ORDER BY m.id", (gid, uid)
+            ).fetchall()
+
+    def remove_candidate(self, draw_id, candidate_id):
+        with self.transaction():
+            self._conn.execute("DELETE FROM aptitude WHERE draw_id=? AND id=?", (draw_id, candidate_id))
 
     def delete_megumi(self, draw_id: int) -> None:
         with self.transaction():

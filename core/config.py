@@ -52,7 +52,7 @@ def config_issues(cfg) -> list[str]:
     bad = []
     weights = {"rate_r": 83.5, "rate_sr": 15, "rate_ssr": 1.5}
     percentages = ("hidden_rate", "festival_rate", "pole_hidden_rate", "dispatch_find_rate")
-    settings = {**weights, "dispatch_max": 2, "dispatch_hours": 4, "harvest_day_mult": 2,
+    settings = {**weights, "duel_defense_daily": 3, "dispatch_max": 2, "dispatch_hours": 4, "harvest_day_mult": 2,
                 "exchange_cost": 5, "pity_threshold": 80, "daily_limit": 10, "backup_keep_days": 7,
                 **dict.fromkeys(percentages, 0)}
     total = 0

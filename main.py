@@ -399,9 +399,26 @@ class MegumiAdventure(Star):
         uid, _ = self._who(event)
         yield await self._reply(event, await self._action(event, self.svc.wish, gid, uid, name))
 
+    @filter.regex(commands.STAR_PATTERN)
+    async def megumi_stars(self, event: AstrMessageEvent):
+        """查看星迹、升星、比较候选资质和调整特质"""
+        if not (gid := self._gid(event)):
+            return
+        parsed = commands.star(self._text(event))
+        if not parsed:
+            yield self._usage(event, "用法：惠惠星辉、惠惠资质 #编号、惠惠升星 #编号 [万能]。详见「惠惠帮助 星迹」。")
+            return
+        uid, _ = self._who(event)
+        action, i, option = parsed
+        if action in ("性格重塑", "潜能开发"):
+            reply = await self._action(event, self.svc.reroll, gid, uid, i, action)
+        else:
+            reply = await self._action(event, self.svc.star_action, gid, uid, action, i, option)
+        yield await self._reply(event, reply)
+
     @filter.regex(r"^惠惠重铸")
     async def megumi_reroll(self, event: AstrMessageEvent):
-        """重新随机属性"""
+        """生成候选五维，确认继承后才替换"""
         if not (gid := self._gid(event)):
             return
         draw_id = commands.card_id(self._text(event)[4:])

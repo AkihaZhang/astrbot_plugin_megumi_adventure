@@ -62,3 +62,31 @@ def boss_team(text: str) -> list[int] | None:
 def dispatch(text: str) -> tuple[int | None, str]:
     match = re.fullmatch(_CARD + r"\s*([^\d\s#].*)?", text.strip())
     return _number(match), (match[2] or "") if match else ""
+
+STAR_PATTERN = r"^惠惠(星辉|星迹|自动升星|升星|资质列表|资质|继承|保留|性格重塑|潜能开发)(.*)$"
+
+
+def star(text: str):
+    match = re.fullmatch(STAR_PATTERN, text.strip())
+    if not match:
+        return None
+    action, args = match[1], match[2].strip()
+    if action == "星辉":
+        return None if args else (action, None, None)
+    if action == "自动升星":
+        return (action, None, args) if args in ("开启", "关闭") else None
+    if action == "资质列表":
+        page = _number(re.fullmatch(r"(\d{1,9})", args)) if args else 1
+        return (action, None, page) if page else None
+    parts = args.split()
+    if not parts or len(parts) > 2 or not (i := card_id(parts[0])):
+        return None
+    if len(parts) == 1:
+        return action, i, None
+    if action == "升星" and parts[1] == "万能":
+        return action, i, "万能"
+    if action in ("继承", "保留", "资质", "星迹"):
+        n = _number(re.fullmatch(r"(\d{1,19})", parts[1]))
+        if n:
+            return action, i, n
+    return None

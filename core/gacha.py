@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import random
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
@@ -216,7 +216,7 @@ class Templates:
         entry = self.lore.get(variant_name) or {}
         v = self.find(variant_name)
         if v is not None and v.reward and best_rank is not None:
-            best_rank = len(LEVELS) - 1  # 领域送的惠惠没法强化，档案直接全部解锁
+            best_rank = len(LEVELS) - 1  # 保留领域赠送伙伴的档案全解锁待遇
         out = []
         for field_name, need in LORE_FIELDS:
             text = (entry.get(field_name) or "").strip()
@@ -466,11 +466,9 @@ class GachaEngine:
         return self.build(self.pick_variant(tier, today), pity_triggered=triggered)
 
     def reroll(self, old: DrawResult) -> DrawResult:
-        """重铸：保留变体、稀有度和强化等级，重新随机属性、性格等。"""
+        """生成五维候选，已解锁的性格、好感、胆量和潜能保持原值。"""
         variant = self.t.find(old.variant) or Variant(name=old.variant, tier=old.tier)
-        new = self.build(variant, old.level)
-        new.festival, new.hidden = old.festival, old.hidden
-        return new
+        return replace(old, stats=self.roll_stats(old.tier, variant, old.level))
 
     @staticmethod
     def next_pity(pity_count: int, result: DrawResult) -> int:

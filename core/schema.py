@@ -43,6 +43,25 @@ CREATE TABLE IF NOT EXISTS megumi (
 );
 CREATE INDEX IF NOT EXISTS idx_megumi_owner ON megumi (group_id, user_id);
 
+-- 星辉跟随玩家。候选跟随卡号，删除卡片时一并清理；赠送不会复制资源。
+CREATE TABLE IF NOT EXISTS starlight (
+    group_id TEXT NOT NULL, user_id TEXT NOT NULL, variant TEXT NOT NULL,
+    amount INTEGER NOT NULL CHECK(amount >= 0),
+    PRIMARY KEY (group_id, user_id, variant)
+);
+CREATE TABLE IF NOT EXISTS aptitude (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draw_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    rank INTEGER NOT NULL CHECK(rank BETWEEN 0 AND 3),
+    payload TEXT NOT NULL,
+    UNIQUE (draw_id, kind, rank, payload)
+);
+CREATE TRIGGER IF NOT EXISTS clear_aptitude AFTER DELETE ON megumi
+BEGIN
+    DELETE FROM aptitude WHERE draw_id=OLD.id;
+END;
+
 CREATE TABLE IF NOT EXISTS player (
     group_id    TEXT NOT NULL,
     user_id     TEXT NOT NULL,
@@ -116,7 +135,7 @@ CREATE TABLE IF NOT EXISTS draw_log (
     day        TEXT NOT NULL,
     variant    TEXT NOT NULL,
     tier       TEXT NOT NULL,
-    outcome    TEXT NOT NULL,  -- new / enhance / max
+    outcome    TEXT NOT NULL,  -- new / enhance / star / max
     level      TEXT NOT NULL DEFAULT 'A'  -- 这一抽之后她的强化等级
 );
 CREATE INDEX IF NOT EXISTS idx_draw_log_day ON draw_log (group_id, day);
@@ -186,6 +205,14 @@ CREATE TABLE IF NOT EXISTS domain_log (
 
 # 旧存档需要追加的字段：(表, 列, 定义)
 NEW_COLUMNS = [
+    ("player", "auto_star", "INTEGER NOT NULL DEFAULT 1"),
+    ("player", "free_reroll", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "shards", "INTEGER NOT NULL DEFAULT 0 CHECK(shards >= 0)"),
+    ("player", "shard_week", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "shard_dupes", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "shard_voyages", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "defense_day", "TEXT NOT NULL DEFAULT ''"),
+    ("player", "defense_paid", "INTEGER NOT NULL DEFAULT 0"),
     ("domain", "focus_key", "TEXT NOT NULL DEFAULT ''"),
     ("domain", "focus_progress", "REAL NOT NULL DEFAULT 0"),
     ("megumi", "training", "INTEGER NOT NULL DEFAULT 0 CHECK(training BETWEEN 0 AND 3)"),
@@ -268,6 +295,9 @@ def initialize_schema(conn: sqlite3.Connection, tz=None) -> None:
             if col not in existing[table]:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
+        if "free_reroll" not in existing["player"]:
+            # 旧版未记录被消耗的资质，每个旧玩家在本群补一次免费重铸。
+            conn.execute("UPDATE player SET free_reroll=1")
         if "drawer_id" not in existing["megumi"]:
             conn.execute("UPDATE megumi SET drawer_id=user_id")
         if "draw_date" not in existing["megumi"]:

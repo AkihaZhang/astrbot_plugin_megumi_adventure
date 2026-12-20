@@ -22,7 +22,7 @@
 | [![十连结果](docs/images/multi.jpg)](docs/images/multi.jpg) | [![按智力排列的五维列表](docs/images/list.jpg)](docs/images/list.jpg) | [![魔女惠惠详情](docs/images/detail.jpg)](docs/images/detail.jpg) |
 | `惠惠十连` | `我的惠惠 智力` | `惠惠详情 #1` |
 
-重复抽到的伙伴会从 A 逐步成长到 SSS，解锁性格、潜能和她自己的故事。喜欢某张立绘，可以发 `惠惠立绘 #1` 单独保存。把示例里的 `#1` 换成你在列表里看到的编号。
+重复相遇默认会点亮星迹，从 A 逐步成长到 SSS。喜欢某张立绘，可以发 `惠惠立绘 #1` 单独保存。把示例里的 `#1` 换成你在列表里看到的编号。
 
 [查看每种伙伴的稀有度与属性倾向 →](docs/guide.md#变体稀有度与属性倾向)
 
@@ -32,6 +32,19 @@
 ![惠惠大陆伙伴图鉴](docs/images/gallery.jpg)
 
 </details>
+
+## 再次遇见她，怎么选？
+
+星海魔导已经在队里了。这次遇见的她，智力和速度都到 10，力量却少了 1 点。你可以把她留在原位，等研究院需要人手时再决定。
+
+| 对照同星级五维 | 重铸后挑选 | 攒碎片升星 |
+| :---: | :---: | :---: |
+| [![星海魔导资质对比](docs/images/stars.jpg)](docs/images/stars.jpg) | [![星海魔导重铸预览](docs/images/reroll.jpg)](docs/images/reroll.jpg) | [![每周星辉来源](docs/images/shards.jpg)](docs/images/shards.jpg) |
+| `惠惠资质 #2` | `惠惠重铸 #2` | `惠惠星辉` |
+
+五维只升不降时自动继承，有升有降就保存候选。满星仍可比较，重铸生成候选时才收费。发 `惠惠资质列表` 查看待选伙伴。
+
+[查看星迹成长、候选操作和每周碎片来源 →](docs/guide.md#星迹与资质)
 
 ## 先去哪里冒险？
 

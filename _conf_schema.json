@@ -171,13 +171,19 @@
   "dispatch_find_rate": {
     "type": "float",
     "description": "派遣冒险成功时带回一只惠惠的概率（%）",
-    "hint": "稀有度按抽卡的权重；这个区域有同稀有度的「故乡」惠惠时就是她们。已经有她就强化一级。不算抽卡，不影响保底。",
+    "hint": "稀有度按抽卡的权重；这个区域有同稀有度的「故乡」惠惠时就是她们。重复相遇按个人升星设置处理。不算抽卡，不影响保底。",
     "default": 10
   },
   "duel_daily": {
     "type": "int",
     "description": "每人每日主动对决次数",
     "hint": "0 表示不限。",
+    "default": 3
+  },
+  "duel_defense_daily": {
+    "type": "int",
+    "description": "每人每天可领取的防守奖励次数",
+    "hint": "防守胜利和平局共用上限，超限仍可计胜。0 表示不限。",
     "default": 3
   },
   "duel_reward": {
@@ -188,7 +194,7 @@
   "duel_weak_ratio": {
     "type": "float",
     "description": "对决无奖励的战力比例",
-    "hint": "对手基础战力低于自己的这个比例时，赢了也不给结晶，防止拿小号刷。0 表示关闭。",
+    "hint": "败方基础战力低于胜方的这个比例时，双方都不发结晶也不记胜场，防止拿小号刷。0 表示关闭。",
     "default": 0.7
   },
   "gift_daily": {

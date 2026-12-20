@@ -29,5 +29,6 @@ def resolve(a: DrawResult, b: DrawResult, rng, weak_ratio: float):
         sides.append({"power": power, "notes": notes})
     diff = sides[0]["power"] - sides[1]["power"]
     winner = "attacker" if diff > 0 else ("defender" if diff < 0 else None)
-    bully = diff > 0 and base_power(b) < base_power(a) * weak_ratio
+    stronger, weaker = (a, b) if diff > 0 else (b, a)
+    bully = bool(diff) and base_power(weaker) < base_power(stronger) * weak_ratio
     return sides, winner, bully

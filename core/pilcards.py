@@ -434,6 +434,18 @@ def summary_card(p: Painter, d: dict) -> int:
         y += rem(0.58)
         p.text(x, y, title, rem(0.8), ac[0], bold=True)
         y += rem(1.28)
+        if cells := d.get("comparisons", {}).get(title):
+            step = (width + rem(0.32)) / len(cells)
+            for j, (stat, old, new) in enumerate(cells):
+                left = x + step * j
+                right = left + step - rem(0.32)
+                mid = (left + right) / 2
+                color = "#8ce5c2" if new > old else "#ff9e93" if new < old else TEXT
+                p.rect((left, y, right, y + rem(3.3)), rem(0.4), fill=mix(TEXT, 0.06))
+                p.text(mid, y + rem(0.36), stat, rem(0.76), anchor="ma")
+                p.text(mid, y + rem(1.56), f"{old} → {new}", rem(1.0), color, bold=True, anchor="ma")
+            y += rem(3.55)
+            continue
         for row in rows:
             for line in p.wrap(row, rem(0.76), width):
                 p.text(x, y, line, rem(0.76))
