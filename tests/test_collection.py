@@ -20,6 +20,7 @@ class CollectionTest(unittest.TestCase):
     def give(self, tier="R", level="A", power=1):
         variant = next(x for x in self.t.variants if x.tier == tier)
         card = self.svc.engine().build(variant, level=level)
+        card.xp = 3430 if level == "SSS" else 0
         card.stats["力量"] = power
         return self.db.insert_megumi("g", "u", card, self.svc.today())
 
@@ -30,12 +31,12 @@ class CollectionTest(unittest.TestCase):
         ids = [self.give("SSR", "SSS", n) for n in range(1, 18)]
         self.give("SSR")
         self.db.update_megumi(ids[-1], status="build")
-        reply = self.view("ssr SSS 空闲 力量")
+        reply = self.view("ssr 三阶 空闲 力量")
         self.assertEqual(len(reply.data["items"]), 15)
         self.assertEqual(reply.data["items"][0]["id"], ids[-2])
         self.assertIn("力量 16", render.to_text(reply))
-        self.assertIn("我的惠惠 ssr SSS 空闲 力量 2", cards.build(reply)[1]["hint"])
-        last = self.view("SSR SSS 空闲 力量 2")
+        self.assertIn("我的惠惠 ssr 三阶 空闲 力量 2", cards.build(reply)[1]["hint"])
+        last = self.view("SSR Lv.50 空闲 力量 2")
         self.assertEqual([i["id"] for i in last.data["items"]], ids[:1])
         self.assertIn("2/2", render.to_text(last))
         self.assertIn("战力", render.to_text(self.view("战力")))

@@ -251,7 +251,7 @@ def header(p: Painter, y, ac, kicker, name, tags=(), rarity=None, extra=None, im
         portrait_box(p, image, W - M - pad_x - rem(3.6), round(y + pad_top + (body_h-rem(3.6))/2),
                      rem(3.6), ac)
     elif maxed:
-        # 三枚金色菱形只出现在满强化卡上，不遮挡羁绊边框。
+        # 三枚金色菱形只出现在满级卡上，不遮挡羁绊边框。
         cy = y + pad_top + body_h / 2
         for i, radius in enumerate((13, 22, 13)):
             cx = W - M - pad_x - 98 + i*42
@@ -358,6 +358,24 @@ def trait_box(p: Painter, x0, y0, x1, label, value, locked=False, burst=None) ->
     return h
 
 
+def abilities_block(p, y, data, ac):
+    left, right = M + rem(1.1), W - M - rem(1.1)
+    start = left + rem(4)
+    step = (right - start) / 5
+    y += rem(.94)
+    for n, label in enumerate(("", "天赋", "种族值", "战斗值")):
+        color = ac[0] if n == 3 else TEXT if n else mix(TEXT, .65)
+        if n == 3:
+            p.rect((left-rem(.34), y-rem(.62), right+rem(.34), y+rem(.62)), rem(.24), fill=mix(ac[0], .11))
+        p.text(left, y, label, rem(.72), color, bold=n == 3, anchor="lm")
+        for j, values in enumerate(data["abilities"]):
+            p.text(start+(j+.5)*step, y, str(values[n]), rem(.82 if n else .68), color, bold=bool(n), anchor="mm")
+        y += rem(1.36)
+    y -= rem(.3)
+    p.line(y)
+    return y
+
+
 def traits_block(p: Painter, y, data) -> int:
     r = data["r"]
     pad_x, gap = rem(1.1), rem(0.5)
@@ -365,18 +383,18 @@ def traits_block(p: Painter, y, data) -> int:
     mid = (x0 + x1) / 2
     y += rem(0.8)
     if r.get("personality"):
-        h = trait_box(p, x0, y, mid - gap / 2, "性格", r["personality"])
+        h = trait_box(p, x0, y, mid - gap / 2, "性格 · " + data["nature"], r["personality"])
     else:
-        h = trait_box(p, x0, y, mid - gap / 2, "性格", "强化到 S 解锁", locked=True)
+        h = trait_box(p, x0, y, mid - gap / 2, "性格", "中性", locked=True)
     if r.get("affection") is not None:
         trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", f"{r['affection']}% / {r['courage']}%")
     else:
-        trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", "强化到 SS 解锁", locked=True)
+        trait_box(p, mid + gap / 2, y, x1, "好感度 / 胆量", "Lv.20 解锁", locked=True)
     y += h + gap
     if r.get("burst") is not None:
         y += trait_box(p, x0, y, x1, "潜能值", "", burst=(data.get("burst_tier", ""), r["burst"]))
     else:
-        y += trait_box(p, x0, y, x1, "潜能值", "强化到 SSS 解锁", locked=True)
+        y += trait_box(p, x0, y, x1, "潜能值", "Lv.50 解锁", locked=True)
     y += rem(0.8)
     p.line(y)
     return y
@@ -404,7 +422,7 @@ def lore_block(p: Painter, y, lore) -> int:
     y += round(fs * 1.9)
     label_w = rem(5.0)
     for it in lore:
-        text = it["text"] if it["unlocked"] else f"强化到 {it['need']} 解锁"
+        text = it["text"] if it["unlocked"] else f"达到 {it['need']} 解锁"
         color = mix(TEXT, 0.88) if it["unlocked"] else mix(TEXT, 0.4)
         p.text(M + pad_x, y, it["field"], fs, GOLD if it["unlocked"] else mix(GOLD, 0.45), bold=True)
         lines = p.wrap(text, fs, W - 2 * M - 2 * pad_x - label_w)
@@ -466,6 +484,8 @@ def megumi_card(p: Painter, d: dict) -> int:
     y = header(p, M, ac, d.get("kicker", ""), r["variant"], d.get("tags") or [], rarity=r["tier"],
                maxed=d["maxed"])
     y = radar_block(p, y, d, ac) if d.get("image") else stats_block(p, y, d, ac)
+    if d.get("detail"):
+        y = abilities_block(p, y, d, ac)
     y = traits_block(p, y, d)
     y = quote_block(p, y, r.get("line"))
     y = lore_block(p, y, d.get("lore"))
@@ -551,7 +571,7 @@ def collection_card(p: Painter, d: dict) -> int:
     cy = y + rem(.93)
     p.text(left, cy, "编号", rem(.68), dim, anchor="lm")
     p.text(pill_x + pill_w / 2, cy, "稀有度", rem(.68), dim, anchor="mm")
-    p.text(name_x, cy, "伙伴 / 强化", rem(.68), dim, anchor="lm")
+    p.text(name_x, cy, "伙伴 / 等级", rem(.68), dim, anchor="lm")
     numbers(cy)
     y += rem(1.65)
     p.line(y, left, right)
@@ -643,7 +663,7 @@ def rank_card(p: Painter, d: dict) -> int:
     pad_x = rem(1.1)
     cols = [W - M - pad_x - rem(2.6) * k - rem(1.3) for k in (2, 1, 0)]  # 三列数字的中心
     y += rem(0.6)
-    for x, label in zip(cols, ("SSR", "图鉴", "满强化")):
+    for x, label in zip(cols, ("SSR", "图鉴", "满级")):
         p.text(x, y + rem(0.5), label, rem(0.6), mix(TEXT, 0.45), anchor="mm")
     y += rem(1.1)
     for i, r in enumerate(d["rows"], start=1):

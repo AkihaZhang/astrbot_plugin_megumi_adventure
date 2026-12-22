@@ -1,10 +1,11 @@
 """持有列表的组合查询。先按条件筛选并排序，最后分页。"""
 
+import re
 from collections.abc import Callable
 
 from .commands import count
+from .gacha import STAT_NAMES, TIERS, DrawResult
 from .legacy import variant_name
-from .gacha import LEVELS, STAT_NAMES, TIERS, DrawResult
 
 PAGE_SIZE = 15
 FLAGS = {"锁定": ("locked", True), "解锁": ("locked", False),
@@ -15,8 +16,14 @@ def _matches(row: dict, word: str, now: int) -> bool:
     result = row["result"]
     if word.upper() in TIERS:
         return result.tier == word.upper()
-    if word.upper() in LEVELS:
-        return result.level == word.upper()
+    if word in ("初始", "二阶", "三阶"):
+        return result.phase == ("初始", "二阶", "三阶").index(word)
+    if word == "满级":
+        return result.maxed
+    if match := re.fullmatch(r"(?i:lv)\.?([1-9][0-9]{0,2})", word):
+        return result.lv == int(match[1])
+    if word in (result.personality, result.form):
+        return True
     if word in ("锁定", "收藏"):
         return row[FLAGS[word][0]]
     if word == "空闲":
@@ -39,7 +46,7 @@ def marks(row: dict, score: str = "") -> str:
 
 def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult], int],
            status: Callable[[dict, int], str]) -> dict:
-    """默认收藏优先。同分时保留原有稀有度、强化等级、编号顺序。"""
+    """默认收藏优先。同分时保留原有稀有度、伙伴等级、编号顺序。"""
     page, sort, filters, terms = None, "", [], []
     if len(query) > 80:
         raise ValueError("筛选条件太长，试试「我的惠惠 SSR 空闲 战力」。")
@@ -48,9 +55,9 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
             if page is not None or not word.isdecimal() or not (page := count(word)):
                 raise ValueError("请只填一个正整数页码，例如「我的惠惠 2」。")
             continue
-        word = variant_name(word)
+        word = "等级" if word == "强化" else variant_name(word)
         terms.append(word)
-        if word in (*STAT_NAMES, "战力", "稀有度", "强化", "编号", "羁绊"):
+        if word in (*STAT_NAMES, "战力", "稀有度", "等级", "编号", "羁绊"):
             if sort:
                 raise ValueError("每次请选择一种排序方式。")
             sort = word
@@ -61,8 +68,8 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
         result = row["result"]
         if sort == "战力":
             return power(result)
-        if sort == "强化":
-            return result.rank
+        if sort == "等级":
+            return result.xp
         if sort == "稀有度":
             return result.tier_rank
         if sort == "羁绊":
@@ -85,7 +92,7 @@ def select(rows: list[dict], query: str, now: int, power: Callable[[DrawResult],
         result = row["result"]
         label = f"{sort} {score(row)}" if sort in ("战力", "羁绊") else ""
         items.append({"id": row["id"], "variant": result.variant, "tier": result.tier,
-                      "level": result.level, "marks": marks(row, label), "status": status(row, now),
+                      "level": result.label, "marks": marks(row, label), "status": status(row, now),
                       "stats": {k: result.stats.get(k, 0) for k in STAT_NAMES}})
     hint = "惠惠详情 #编号"
     if page < pages:

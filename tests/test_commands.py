@@ -56,18 +56,41 @@ class CommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.player()["crystals"], 100)
         self.db.update_player("g", "1", shards=50)
         up = f"惠惠升星 #{i} 万能"
-        self.assertIn("专属", await self.send(handler, "惠惠星辉"))
-        self.assertIn("关闭", await self.send(handler, "惠惠自动升星 关闭"))
-        self.assertIn("25", await self.send(handler, up, message_id=1))
+        self.assertIn("邀请函", await self.send(handler, "惠惠星辉"))
+        self.assertIn("等级", await self.send(handler, "惠惠自动升星 关闭"))
+        self.assertIn("邀请函", await self.send(handler, up, message_id=1))
         self.assertIn("已处理", await self.send(handler, up, message_id=1))
-        self.assertEqual(self.player()["shards"], 25)
-        balance = self.player()["crystals"]  # 首个 SSR 的图鉴成就可能已发奖
-        self.assertIn("原值未变", await self.send(handler, f"惠惠性格重塑 #{i}", message_id=2))
-        self.assertIn("已处理", await self.send(handler, f"惠惠性格重塑 #{i}", message_id=2))
-        self.assertEqual(self.player()["crystals"], balance - 20)
-        self.assertIn("性格重塑", await self.send(handler, f"惠惠资质 #{i}"))
+        self.assertEqual(self.player()["shards"], 50)
+        self.db.update_player("g", "1", talent_fruit=1)
+        roll = self.plugin.megumi_reroll
+        self.assertIn("原值未变", await self.send(roll, f"惠惠洗练 #{i}", message_id=2))
+        self.assertIn("已处理", await self.send(roll, f"惠惠洗练 #{i}", message_id=2))
+        self.assertEqual((self.player()["talent_fruit"], self.player()["crystals"]), (0, 100))
+        self.assertIn("候选", await self.send(handler, f"惠惠资质 #{i}"))
         self.assertIn("已保留", await self.send(handler, f"惠惠保留 #{i}"))
         self.assertIn("暂无", await self.send(handler, "惠惠资质列表"))
+
+    async def test_partner_actions_and_bad_inputs(self):
+        handler = self.plugin.megumi_partner
+        i = self.give()
+        self.assertFalse(re.fullmatch(main.commands.PARTNER_PATTERN, "惠惠性格重塑 #1"))
+        for bad in ("邀请 龙女 2", "喂养 #1 0", "碎片兑换 女仆 2", "喂养 #0", "转化 龙女 -2",
+                    "转化 龙女 1 确认", "性格 #1 认真 确认 多余", "特训 #1 多 2", "养成 #1 2",
+                    "喂养 #9223372036854775808", "换装 #2", "换取 天赋果 -1", "换取 天赋果 1.2"):
+            self.assertIn("用法", await self.send(handler, "惠惠" + bad), bad)
+        self.assertEqual(self.player()["crystals"], 100)
+        for _ in range(2):
+            await self.send(handler, "惠惠换取 经验果 2", message_id=44)
+        self.assertEqual((self.player()["crystals"], self.player()["fruit"]), (90, 2))
+        self.assertIn("Lv.5", await self.send(handler, f"惠惠喂养 #{i} 2"))
+        self.assertIn("种族值", await self.send(handler, f"惠惠养成 #{i}"))
+        self.assertIn("高冷", await self.send(handler, f"惠惠性格 #{i}"))
+        self.assertIn("初始", await self.send(handler, f"惠惠换装 #{i} 初始"))
+        self.db.set_starlight("g", "1", "龙女惠惠", 2)
+        self.assertIn("龙女", await self.send(handler, "惠惠邀请函"))
+        self.assertIn("邀请成功", await self.send(handler, "惠惠邀请 龙女"))
+        self.assertIn("25 结晶", await self.send(handler, "惠惠转化 龙女 全部"))
+        self.assertEqual(self.db.starlight("g", "1"), {})
 
     async def test_simulation_is_isolated_and_limited(self):
         self.plugin.config.update(hidden_rate=0, rate_r=100, rate_sr=0, rate_ssr=0,

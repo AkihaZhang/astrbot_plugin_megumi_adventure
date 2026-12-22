@@ -21,14 +21,17 @@ class Goods:
     notes: int = 0
     draws: int = 0
     shards: int = 0
+    manuals: int = 0
 
     @property
     def contents(self):
         return "、".join(f"{k} ×{n}" for k, n in
-                        (("花束", self.flowers), ("笔记", self.notes), ("额外冒险", self.draws), ("万能星辉碎片", self.shards)) if n)
+                        (("花束", self.flowers), ("笔记", self.notes), ("额外冒险", self.draws), ("培养券", self.shards),
+                         ("性格手册", self.manuals)) if n)
 
 
-SHARD = Goods("万能星辉碎片", 10, shards=1)
+SHARD = Goods("培养券", 10, shards=1)
+MANUAL = Goods("性格手册", 10, manuals=1)
 GOODS = (
     Goods("风铃草", 3, flowers=2),
     Goods("课堂手稿", 5, notes=4),
@@ -133,13 +136,14 @@ class Town:
             if not count:
                 return "今天已收获，明天再来吧。"
             self.db.update_player(gid, uid, name=name, farm_day=today.isoformat(), flowers=p["flowers"] + count,
-                                  notes=p["notes"] + 2 * count)
-            return (f"收获 {count} 份，花束 +{count}、研习笔记 +{count * 2}。\n"
+                                  notes=p["notes"] + 2 * count, fruit=p["fruit"] + count,
+                                  talent_fruit=p["talent_fruit"] + count)
+            return (f"收获 {count} 份，花束 +{count}、研习笔记 +{count * 2}、经验果和天赋果各 +{count}。\n"
                     f"现有 {p['flowers'] + count} 花束、{p['notes'] + count * 2} 笔记。惠惠送礼 #编号 · 惠惠学院")
         if arg:
             return "用法：惠惠农场 收获"
         return panel("惠惠农场", f"可收获 {count}/{cap} 份", 100 * count // cap,
-                     [("今日收成", [f"花束 ×{count}    研习笔记 ×{count * 2}",
+                     [("今日收成", [f"花束 ×{count}    研习笔记 ×{count * 2}    经验果和天赋果各 ×{count}",
                                 f"首次可领一份，此后每天一份，最多积攒 {cap} 天。每人独立领取。"]),
                       ("我的仓库", [stock(p), "送礼时优先使用一束花，免结晶。研习笔记可在学院使用。"])],
                      "惠惠农场 收获 · 惠惠送礼 #编号 · 惠惠学院")
@@ -151,7 +155,7 @@ class Town:
             shown = sorted(rows, key=lambda r: -r["training"])[:6]
             return panel("惠惠学院", f"已研习 {len(trained)}/{len(rows)}    笔记 {p['notes']}",
                          100 * len(trained) // max(len(rows), 1),
-                         [("专长课程", ["依次消耗 2、4、6 本笔记。每级讨伐战力和远征得分 +1，属性匹配时改为 +3。"]),
+                         [("专长课程", ["依次消耗 2、4、6 本笔记。每级讨伐战力和远征得分 +1，匹配时 +3。每次研习获得经验果 ×1。"]),
                           ("伙伴选课 · 最多六只", [f"#{r['id']} {r['result'].variant} · {academy.specialty(r)}"
                                              for r in shown] or ["还没有伙伴。"])],
                          "惠惠学院 #编号 · 惠惠研习 #编号 · 惠惠农场")
@@ -168,17 +172,22 @@ class Town:
             return f"{title}\n升级需要 {cost} 本笔记（持有 {p['notes']}）。发送「惠惠研习 #{i}」学习。"
         if p["notes"] < cost:
             return f"研习笔记不足，需要 {cost} 本。可从农场、周常和商店获取。"
-        self.db.update_player(gid, uid, notes=p["notes"] - cost)
+        self.db.update_player(gid, uid, notes=p["notes"] - cost, fruit=p["fruit"] + 1)
         self.db.update_megumi(i, training=n+1)
         return (f"#{i} {row['result'].variant} 学会了【{academy.course(row)[0]} LV.{n+1}】。"
-                f"消耗 {cost} 本笔记，剩余 {p['notes']-cost} 本。")
+                f"消耗 {cost} 本笔记，剩余 {p['notes']-cost} 本，获得经验果 ×1。")
 
     def market(self, gid, uid, p, action, arg, monday):
         week = monday.isoformat()
         offers = weekly_goods(monday)
         bought = set(p["market_bought"].split()) if p["market_week"] == week else set()
+        if "万能星辉碎片" in bought:
+            bought.discard("万能星辉碎片")
+            bought.add(SHARD.name)
         if action == "购买":
-            item = next((x for x in (*offers, SHARD) if x.name == arg), None)
+            if arg == "万能星辉碎片":
+                arg = SHARD.name
+            item = next((x for x in (*offers, SHARD, MANUAL) if x.name == arg), None)
             if not item:
                 return "请填写本周商品全名，发送「惠惠神秘商店」查看。"
             if item.name in bought:
@@ -189,15 +198,17 @@ class Town:
             self.economy.change(gid, uid, -item.price, "神秘商店 · " + item.name)
             self.db.update_player(gid, uid, market_week=week, market_bought=" ".join(sorted(bought)),
                                   flowers=p["flowers"] + item.flowers, notes=p["notes"] + item.notes,
-                                  bonus_draws=p["bonus_draws"] + item.draws, shards=p["shards"] + item.shards)
+                                  bonus_draws=p["bonus_draws"] + item.draws, shards=p["shards"] + item.shards,
+                                  manuals=p["manuals"] + item.manuals)
             return f"已购买{item.name}，花费 {item.price} 结晶，获得{item.contents}。结余 {p['crystals']-item.price} 结晶。"
         if arg:
             return "用法：惠惠购买 商品名"
         sections = [(item.name + (" · 已购买" if item.name in bought else f" · {item.price} 结晶"), [item.contents])
                     for item in offers]
-        sections.append((SHARD.name + (" · 已购买" if SHARD.name in bought else f" · {SHARD.price} 结晶"),
-                         ["固定商品，每周限购一片 · 惠惠购买 万能星辉碎片"]))
-        rotated = len(bought - {SHARD.name})
+        for fixed in (SHARD, MANUAL):
+            sections.append((fixed.name + (" · 已购买" if fixed.name in bought else f" · {fixed.price} 结晶"),
+                             [f"固定商品，每周限购一次 · 惠惠购买 {fixed.name}"]))
+        rotated = len(bought - {SHARD.name, MANUAL.name})
         example = next((x.name for x in offers if x.name not in bought), offers[0].name)
         result = panel("惠惠神秘商店", f"{week} 当周    轮换已购 {rotated}/3", 100 * rotated // 3,
                        sections + [("我的仓库", [stock(p), "每人每款限购一次，周一零点换货。"])],
@@ -226,13 +237,14 @@ class Town:
                 return "本周奖励已领取。"
             if total < goal or mine <= 0:
                 return f"需要本周全群贡献达到 {goal}，且你有贡献。"
-            self.db.update_player(gid, uid, weekly_claim=week, notes=p["notes"] + 4, flowers=p["flowers"] + 2)
-            return "本周建设奖励已领取，研习笔记 +4，花束 +2。"
+            self.db.update_player(gid, uid, weekly_claim=week, notes=p["notes"] + 4, flowers=p["flowers"] + 2,
+                                  manuals=p["manuals"] + 1)
+            return "本周建设奖励已领取，研习笔记 +4，花束 +2，性格手册 +1。"
         if arg:
             return "用法：惠惠周常 领取"
         return panel("本周建设任务", f"全群贡献 {int(total)}/{goal}", int(total * 100 / goal),
                      [(f"{week} 当周", [f"我的贡献 {mine:.1f} · " + ("已领取" if claimed else "未领取"),
-                                     "共建、建筑工和维护均计入。达到目标后有贡献的玩家各领 4 本笔记和 2 束花。"]),
+                                     "共建、建筑工和维护均计入。达到目标后有贡献的玩家各领 4 本笔记、2 束花和 1 本性格手册。"]),
                       ("我的仓库", [stock(p), "周一零点刷新，过期不补领。"])],
                      "惠惠周常 领取 · 惠惠共建 · 满建后用惠惠维护")
 

@@ -254,7 +254,8 @@ class ResearchTest(unittest.TestCase):
         self.svc.draw("g", "u", "甲")
         self.now += timedelta(hours=1)
         self.svc.domain_tick("g")
-        self.assertEqual(self.state()["tech_progress"], 4 * 4 + 5)
+        self.assertEqual(self.state()["tech_progress"], 5 * 4)
+        self.assertEqual(self.db.starlight("g", "u"), {v.name: 1})
 
     def test_newcomer_draw_gets_one_researcher_without_spending_a_draw(self):
         self.setup_lab()

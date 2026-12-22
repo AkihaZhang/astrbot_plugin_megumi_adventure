@@ -144,5 +144,5 @@ class DialogueTest(unittest.TestCase):
             with closing(Storage(path)) as db:
                 svc = MegumiService(db, self.t, {}.get, lambda: self.now)
                 eng = svc.engine()
-                got = svc._acquire("g", "u", eng.build(self.t.find(new)), svc.today(), eng)
-                self.assertEqual((got["id"], got["outcome"]), (i, "enhance"))
+                got = svc._acquire("g", "u", self.t.find(new), svc.today(), eng)
+                self.assertEqual((got["id"], got["outcome"]), (i, "letter"))

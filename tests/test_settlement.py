@@ -26,17 +26,19 @@ class SettlementTest(unittest.TestCase):
         for variant, dest in [(self.t.find("行商"), "north_gate"), (self.t.hidden[0], "pole"),
                               (self.t.hidden[1], "")]:
             card = self.svc.engine().build(variant, level="SSS")
+            card.xp = 11880
             i = self.db.insert_megumi("g", "u", card, self.svc.today())
             if dest:
                 self.db.update_megumi(i, status="dispatch", dispatch_region=dest, dispatch_end=1)
         self.db.update_player("g", "u", crystals=11)
         data = self.svc.harvest("g", "u").data
-        self.assertCountEqual([f["gain"] for f in data["finds"]], [3, 50])
+        self.assertEqual([f["outcome"] for f in data["finds"]], ["letter", "letter"])
+        self.assertEqual(sum(self.db.starlight("g", "u").values()), 2)
         base = sum(e["gain"] for e in data["events"])
         rewards = sum(a["reward"] for a in data["achievements"])
-        expected = 11 + base + 3 + 50 + rewards
+        expected = 11 + base + rewards
         self.assertEqual(self.svc.bag("g", "u", "玩家").data["crystals"], expected)
-        self.assertEqual(data["crystals"], base + 3 + 50)
+        self.assertEqual(data["crystals"], base)
         self.assertEqual(self.svc.harvest("g", "u").kind, "msg")
         self.assertEqual(self.svc.bag("g", "u", "玩家").data["crystals"], expected)
 

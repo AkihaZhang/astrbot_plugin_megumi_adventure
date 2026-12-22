@@ -3,9 +3,9 @@
 方法都是同步的，插件里通过 asyncio.to_thread 调用，避免阻塞事件循环。
 旧版本（1.0）的数据库会在启动时自动补齐新字段。
 
-2.0 起：megumi 表的 rarity / rarity_rank 两列存的是强化等级（A~SSS），
+3.0 起用 partner_xp 计算伙伴等级，rarity / rarity_rank 只保留旧存档的强化信息。
 tier / tier_rank 是变体固定的稀有度（R~UR），每次启动按 templates.json 同步。
-每一抽（包括重复抽到用来强化的）都记在 draw_log 里，日报和统计按它算。
+每一抽（包括重复抽到获得邀请函的）都记在 draw_log 里，日报和统计按它算。
 """
 
 from __future__ import annotations
@@ -15,18 +15,21 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .gacha import LEVEL_RANK, TIER_RANK, DrawResult
+from .partners import MAX_XP, level
 from .schema import initialize_schema
 
 LEDGER_PAGE_SIZE = 10
 MESSAGE_TTL = 7 * 86400
 
 PLAYER_DEFAULTS = {
+    "fruit": 0, "talent_fruit": 0, "manuals": 0,
     "auto_star": 1, "free_reroll": 0, "shards": 0, "shard_week": "", "shard_dupes": 0,
     "shard_voyages": 0, "defense_day": "", "defense_paid": 0,
     "flowers": 0, "notes": 0, "farm_day": "", "market_week": "", "market_bought": "",
@@ -42,9 +45,37 @@ PLAYER_DEFAULTS = {
 }
 PLAYER_FIELDS = set(PLAYER_DEFAULTS)
 MEGUMI_FIELDS = {"user_id", "data_json", "status", "dispatch_end", "variant", "rarity", "rarity_rank",
+                 "partner_xp", "outfit", "nature_free", "work_seconds", "work_since",
                  "gifted_at", "dispatch_region", "dispatch_event", "tier", "tier_rank",
                  "bond", "interact_day", "present_day", "training",
                  "build_since", "build_points", "research_points", "locked", "favorite"}
+
+
+def backup_before_growth(conn: sqlite3.Connection, path: Path) -> None:
+    """单独保留升级前快照，旧版本可能还没有 locked 等字段。校验失败时不升级。"""
+    if any(r[1] == "partner_xp" for r in conn.execute("PRAGMA table_info(megumi)")):
+        return
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN"
+                        " ('megumi','huihui','player')").fetchone():
+        return
+    folder = path.parent / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{path.stem}-before-v3-{uuid4().hex[:8]}.db"
+    with TemporaryDirectory(dir=folder) as temp:
+        draft = Path(temp) / target.name
+        with closing(sqlite3.connect(draft)) as snapshot:
+            conn.backup(snapshot)
+            if snapshot.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise sqlite3.DatabaseError("v3.0 升级前备份校验失败")
+        draft.replace(target)
+
+
+def _card_json(card):
+    # 在岗时经验会频繁结算；不重写旧 JSON，也不让更新特质时的旧副本覆盖经验。
+    data = card.to_dict()
+    data.pop("xp")
+    data.pop("outfit")
+    return json.dumps(data, ensure_ascii=False)
 
 
 class Storage:
@@ -55,6 +86,7 @@ class Storage:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         try:
+            backup_before_growth(self._conn, Path(db_path))
             initialize_schema(self._conn, tz)
         except BaseException:
             self._conn.close()
@@ -188,22 +220,25 @@ class Storage:
         with self.transaction():
             cur = self._conn.execute(
                 "INSERT INTO megumi (group_id, user_id, drawer_id, variant, rarity, rarity_rank, tier, tier_rank,"
-                " data_json, created_at, draw_date) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                " data_json, created_at, draw_date, partner_xp, outfit) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (gid, uid, uid, result.variant, result.level, LEVEL_RANK[result.level],
                  result.tier, TIER_RANK.get(result.tier, 0),
-                 json.dumps(result.to_dict(), ensure_ascii=False), int(time.time()), today),
+                 _card_json(result), int(time.time()), today, result.xp, result.outfit),
             )
             return int(cur.lastrowid)
 
     @staticmethod
     def _row(r) -> dict:
         result = DrawResult.from_dict(json.loads(r["data_json"]))
+        result.xp, result.outfit = r["partner_xp"], r["outfit"]
+        result.personality = result.personality or "认真"
         if r["tier"]:  # 稀有度以列为准（启动时按 templates.json 同步过）
             result.tier = r["tier"]
         return {
             "id": r["id"], "user_id": r["user_id"], "status": r["status"],
             "dispatch_end": r["dispatch_end"], "gifted_at": r["gifted_at"],
             "dispatch_region": r["dispatch_region"], "dispatch_event": r["dispatch_event"],
+            "nature_free": bool(r["nature_free"]), "work_since": r["work_since"], "work_seconds": r["work_seconds"],
             "training": r["training"], "bond": r["bond"], "interact_day": r["interact_day"], "present_day": r["present_day"],
             "research_points": r["research_points"],
             "build_since": r["build_since"], "build_points": r["build_points"],
@@ -219,7 +254,7 @@ class Storage:
 
     def update_megumi(self, draw_id: int, result: DrawResult | None = None, **fields) -> None:
         if result is not None:
-            fields["data_json"] = json.dumps(result.to_dict(), ensure_ascii=False)
+            fields["data_json"] = _card_json(result)
             fields["rarity"], fields["rarity_rank"] = result.level, LEVEL_RANK[result.level]
         bad = set(fields) - MEGUMI_FIELDS
         if bad:
@@ -275,7 +310,7 @@ class Storage:
         if status:
             sql += " AND status=?"
             args.append(status)
-        sql += " ORDER BY tier_rank DESC, rarity_rank DESC, id DESC"
+        sql += " ORDER BY tier_rank DESC, partner_xp DESC, id DESC"
         if limit:
             sql += " LIMIT ?"
             args.append(limit)
@@ -284,10 +319,10 @@ class Storage:
         return [self._row(r) for r in rows]
 
     def owned_variant(self, gid: str, uid: str, variant: str) -> list[dict]:
-        """自己持有的同一变体（可能有多只，2.0 以前允许重复持有）。"""
+        """同款伙伴按经验降序排列，同经验时先展示最早获得的编号。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM megumi WHERE group_id=? AND user_id=? AND variant=? ORDER BY rarity_rank DESC, id",
+                "SELECT * FROM megumi WHERE group_id=? AND user_id=? AND variant=? ORDER BY partner_xp DESC, id",
                 (gid, uid, variant),
             ).fetchall()
         return [self._row(r) for r in rows]
@@ -301,7 +336,7 @@ class Storage:
         return {r["tier"]: r["n"] for r in rows}
 
     def ssr_drawn_on(self, gid: str, uid: str, day: str) -> int:
-        """这一天抽到 SSR 及以上的次数（包括重复抽到用来强化的）。"""
+        """这一天抽到 SSR 及以上的次数（包括重复抽到获得邀请函的）。"""
         with self._lock:
             return self._conn.execute(
                 "SELECT COUNT(*) FROM draw_log WHERE group_id=? AND user_id=? AND day=? AND tier IN ('SSR', 'UR')",
@@ -312,7 +347,7 @@ class Storage:
         with self.transaction():
             self._conn.execute(
                 "INSERT INTO draw_log (group_id, user_id, day, variant, tier, outcome, level) VALUES (?,?,?,?,?,?,?)",
-                (gid, uid, day, result.variant, result.tier, outcome, result.level),
+                (gid, uid, day, result.variant, result.tier, outcome, result.label),
             )
 
     def sync_tiers(self, tiers: dict[str, str]) -> int:
@@ -342,7 +377,7 @@ class Storage:
     # ---------- 图鉴 ----------
 
     def add_dex(self, gid: str, uid: str, variant: str, rank: int = 0) -> bool:
-        """记入图鉴并更新强化到过的最高等级，返回是否是第一次获得。"""
+        """记入图鉴并更新解锁过的最高档案章节，返回是否是第一次获得。"""
         with self.transaction():
             cur = self._conn.execute(
                 "INSERT OR IGNORE INTO dex (group_id, user_id, variant, best_rank) VALUES (?,?,?,?)",
@@ -357,7 +392,7 @@ class Storage:
             return first
 
     def dex_best(self, gid: str, uid: str, variant: str) -> int | None:
-        """强化到过的最高等级；没遇到过返回 None。"""
+        """解锁过的最高档案章节；没遇到过返回 None。"""
         with self._lock:
             r = self._conn.execute(
                 "SELECT best_rank FROM dex WHERE group_id=? AND user_id=? AND variant=?", (gid, uid, variant)
@@ -409,7 +444,7 @@ class Storage:
     # ---------- 排行与日报 ----------
 
     def ranking(self, gid: str, limit: int = 10, exclude: list[str] | tuple = ()) -> list[dict]:
-        """本群排行：持有的 SSR 以上种类数优先，其次图鉴种类数，再次强化满级的数量。
+        """本群排行：持有的 SSR 以上种类数优先，其次图鉴种类数，再次满级伙伴的数量。
         exclude 里的变体（惠惠领域人人都送的建筑惠惠）不计入。"""
         ex = list(exclude) or [""]
         marks = ",".join("?" * len(ex))
@@ -419,11 +454,11 @@ class Storage:
                 " COUNT(DISTINCT CASE WHEN h.tier_rank>=2 THEN h.variant END) AS ssr,"
                 " (SELECT COUNT(*) FROM dex d WHERE d.group_id=h.group_id AND d.user_id=h.user_id"
                 f"  AND d.variant NOT IN ({marks})) AS kinds,"
-                " SUM(h.rarity='SSS') AS maxed, COUNT(*) AS total"
+                " SUM(h.partner_xp=?) AS maxed, COUNT(*) AS total"
                 " FROM megumi h LEFT JOIN player p ON p.group_id=h.group_id AND p.user_id=h.user_id"
                 f" WHERE h.group_id=? AND h.variant NOT IN ({marks}) GROUP BY h.user_id"
                 " ORDER BY ssr DESC, kinds DESC, maxed DESC, total DESC LIMIT ?",
-                (*ex, gid, *ex, limit),
+                (*ex, MAX_XP, gid, *ex, limit),
             ).fetchall()
         return [dict(r) for r in rows]
 
@@ -497,7 +532,7 @@ class Storage:
                 "SELECT tier, COUNT(*) AS n FROM megumi WHERE group_id=? GROUP BY tier", (gid,)
             ).fetchall()
             maxed = self._conn.execute(
-                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND rarity='SSS'", (gid,)
+                "SELECT COUNT(*) FROM megumi WHERE group_id=? AND partner_xp=?", (gid, MAX_XP)
             ).fetchone()[0]
             out = self._conn.execute(
                 "SELECT COUNT(*) FROM megumi WHERE group_id=? AND status='dispatch'", (gid,)
@@ -530,11 +565,11 @@ class Storage:
 
     # ---------- 每周讨伐 ----------
 
-    def active_count(self, gid: str, start: str, today: str) -> int:
+    def active_levels(self, gid: str, start: str, today: str) -> list[int]:
         """按最近七天的主动操作去重。被动获得奖励不计入活跃。"""
         with self._lock:
-            return self._conn.execute("""
-                SELECT COUNT(*) FROM (
+            rows = self._conn.execute("""
+                WITH active AS (
                     SELECT user_id FROM player WHERE group_id=:gid AND
                         (last_date BETWEEN :start AND :today OR task_date BETWEEN :start AND :today
                          OR cobuild_date BETWEEN :start AND :today OR research_date BETWEEN :start AND :today
@@ -544,7 +579,12 @@ class Storage:
                     UNION SELECT user_id FROM boss_member WHERE group_id=:gid AND day BETWEEN :start AND :today
                     UNION SELECT user_id FROM megumi WHERE group_id=:gid AND
                         (present_day BETWEEN :start AND :today OR interact_day BETWEEN :start AND :today)
-                )""", {"gid": gid, "start": start, "today": today}).fetchone()[0]
+                )
+                SELECT COALESCE(MAX(m.partner_xp), 0) FROM active a
+                  LEFT JOIN megumi m ON m.group_id=:gid AND m.user_id=a.user_id
+                 GROUP BY a.user_id
+                """, {"gid": gid, "start": start, "today": today})
+            return [level(row[0]) for row in rows]
 
     def boss_get(self, gid, week):
         with self._lock:

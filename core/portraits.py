@@ -19,27 +19,38 @@ def _paths(root: Path, name: str, suffixes):
             yield path
 
 
+def _sources(name, folder=None):
+    """本地覆盖优先。没有对应阶段或资源安装不全时，退回初始立绘。"""
+    base = re.sub(r"-[12]$", "", name)
+    if folder:
+        suffixes = (".png", ".jpg", ".jpeg", ".webp")
+        yield folder, name, suffixes
+        if name != base:
+            yield folder, base, suffixes
+    if name != base:
+        yield BUNDLED.parent / "evolutions", name, (".jpg",)
+    yield BUNDLED, base, (".jpg",)
+
+
 def bundled_uri(name: str) -> str:
     """仅用于网页卡片。不依赖 Pillow，允许本地引擎缺失时使用。"""
-    try:
-        for path in _paths(BUNDLED, name, (".jpg",)):
-            raw = path.read_bytes()
-            if raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"):
-                return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
-    except OSError:
-        pass
+    for root, key, suffixes in _sources(name):
+        try:
+            for path in _paths(root, key, suffixes):
+                raw = path.read_bytes()
+                if raw.startswith(b"\xff\xd8") and raw.endswith(b"\xff\xd9"):
+                    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+        except OSError:
+            continue
     return ""
 
 
 def load(name: str, folder: Path | None = None):
     from PIL import Image, ImageOps
 
-    sources = [(BUNDLED, (".jpg",))]
-    if folder:
-        sources.insert(0, (folder, (".png", ".jpg", ".jpeg", ".webp")))
-    for root, suffixes in sources:
+    for root, key, suffixes in _sources(name, folder):
         try:
-            for path in _paths(root, name, suffixes):
+            for path in _paths(root, key, suffixes):
                 try:
                     with Image.open(path, formats=["PNG", "JPEG", "WEBP"]) as im:
                         if im.width * im.height > MAX_PIXELS:

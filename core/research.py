@@ -67,8 +67,8 @@ def dispatch_weights(weights: dict, done: set[str]) -> dict:
 
 
 class Research:
-    def __init__(self, db, cfg, give, xp):
-        self.xp = xp
+    def __init__(self, db, cfg, give, xp, work):
+        self.xp, self.work = xp, work
         self.db, self.cfg, self.give = db, cfg, give
 
     def project(self, n: int) -> Build:
@@ -112,31 +112,33 @@ class Research:
         return line
 
     def settle(self, gid, state, now_ts):
-        """返回本段自动建造值和科技公告。跨越完成点时按新旧两段速率分别计时。"""
+        """返回各时段的自动建造速率和科技公告。跨越完成点时按新旧两段速率分别计时。"""
         dt = now_ts - state["last_settle"]
         done = self.db.technologies(gid)
         build_rate = AUTO_RATES[level(done, "build")]
-        points = dt * build_rate / 3600
+        periods = [(dt, build_rate)]
         tech = TREE.get(state["tech_key"])
         if not tech or dt <= 0:
-            return points, []
+            return periods, []
         staff = self.db.researchers(gid)
         rate = sum(self.rate(r["result"]) for r in staff) + AUTO_RATES[level(done, "study")]
         if rate <= 0:
-            return points, []
+            return periods, []
         left = max(0, tech.cost - state["tech_progress"])
         seconds = min(dt, left * 3600 / rate)
         for row in staff:
             earned = self.rate(row["result"]) * seconds / 3600
             self.db.update_megumi(row["id"], research_points=row["research_points"] + earned)
+            if earned > 0:
+                self.work(gid, row, state["last_settle"], state["last_settle"] + seconds)
         progress = state["tech_progress"] + rate * seconds / 3600
         if progress < tech.cost - 1e-7:
             self.db.set_research(gid, tech.key, progress)
-            return points, []
+            return periods, []
         line = self.complete(gid, tech, state["last_settle"] + math.ceil(seconds))
         if tech.family == "build":
-            points += (dt - seconds) * (AUTO_RATES[tech.level] - build_rate) / 3600
-        return points, [{"research": line}]
+            periods = [(seconds, build_rate), (dt - seconds, AUTO_RATES[tech.level])]
+        return periods, [{"research": line}]
 
     def worker(self, gid, uid, action, arg, state):
         mine = self.db.list_user(gid, uid, limit=1, status="research")
@@ -160,7 +162,7 @@ class Research:
         row = self.db.get_megumi(gid, i) if i else None
         if not row or row["user_id"] != uid or row["status"] != "idle":
             return "请选择自己在本群的空闲惠惠。用法：惠惠研发 #编号"
-        self.db.update_megumi(i, status="research", research_points=0)
+        self.db.update_megumi(i, status="research", research_points=0, work_since=state["last_settle"])
         return f"#{i} {row['result'].variant} 已进驻研究院，每小时 +{self.rate(row['result']):g} 研发值。"
 
     @staticmethod

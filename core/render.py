@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from .gacha import STAT_NAMES, TIERS, DrawResult
+from .nursery import stats_line
+from .partners import nature_text
 from .service import Reply
-from .stars import stars
 
 LINE = "━━━━━━━━━━"
 TIER_MARK = {"R": "", "SR": " ✦", "SSR": " ✨", "UR": " 🌈"}
@@ -16,11 +17,11 @@ def _name(owner: str, title: str = "") -> str:
 
 def _body(r: DrawResult) -> list[str]:
     lines = [
-        f"稀有度：{r.tier}{TIER_MARK.get(r.tier, '')} · 强化：{r.level} {stars(r.rank)}",
-        "  ".join(f"{k} {r.stats.get(k, 0)}" for k in STAT_NAMES),
+        f"稀有度：{r.tier}{TIER_MARK.get(r.tier, '')} · {r.label} · {r.form}",
+        "天赋 · " + "  ".join(f"{k} {r.stats.get(k, 0)}" for k in STAT_NAMES),
     ]
     if r.personality:
-        lines.append(f"性格：{r.personality}")
+        lines.append(f"性格：{r.personality} · {nature_text(r.personality)}")
     if r.affection is not None:
         lines.append(f"好感度 {r.affection}%  胆量 {r.courage}%")
     if r.burst is not None:
@@ -60,16 +61,8 @@ def draw_footer(d: dict) -> str:
 
 
 def outcome_line(d: dict) -> str:
-    """这一抽的结果：新获得 / 强化 / 满级转化结晶。"""
-    r: DrawResult = d["result"]
-    match d.get("outcome"):
-        case "star":
-            return f"专属星辉 +1，发送「惠惠升星 #{d['id']}」使用"
-        case "enhance":
-            unlocked = f"，解锁{'、'.join(d['unlocked'])}" if d.get("unlocked") else ""
-            return f"⬆ 已经有她了，强化 {d['from_level']} → {r.level}：专属星辉已使用，五维各 +1（上限 10）{unlocked}"
-        case "max":
-            return f"她已经强化到满级 {r.level}，这次转化为 {d['gain']} 个惠惠结晶"
+    if d.get("outcome") == "letter":
+        return "专属邀请函 +1 · 原伙伴不变，邀请时再生成新天赋"
     return "📖 新图鉴！" if d.get("first") else ""
 
 
@@ -91,24 +84,20 @@ def draw_extras(d: dict) -> list[str]:
 
 def _draw(d: dict) -> str:
     r: DrawResult = d["result"]
-    again = d.get("outcome") in ("enhance", "max", "star")
+    again = d.get("outcome") == "letter"
     if d.get("compact"):
-        where = f"在【{d['region']}】" if d.get("region") else ""
-        if d.get("outcome") == "enhance":
-            state = f"强化 {d['from_level']}→{r.level}"
-        elif d.get("outcome") == "max":
-            state = f"已满级，+{d['gain']} 结晶"
-        else:
-            state = "专属星辉 +1" if d.get("outcome") == "star" else f"强化 {r.level}"
-        line = f"{where}{'又遇到了' if again else '抓到了'} {r.tier}【{r.variant}】{_tags(r)}· {state} · {draw_footer(d)}"
-        extra = [e for e in draw_extras(d) if not e.startswith(("⬆", "她已经强化到满级", "专属星辉 +1"))]
-        return line + (" · " + "；".join(extra) if extra else "")
+        state = "邀请函 +1" if again else f"{r.label} · {r.personality}"
+        return f"{r.tier}【{r.variant}】{_tags(r)} · {state} · {draw_footer(d)} · 惠惠邀请函"
     if d.get("source"):
         where, verb = f"你在{d['source']}", "招募了"
     else:
         where = f"你在【{d['region']}】" if d.get("region") else "你从惠惠大陆"
         verb = "又遇到了" if again else "抓到了"
-    out = [f"{where}{verb} {r.tier}【{r.variant}】！{_tags(r)}", LINE, *_body(r), LINE]
+    if again:
+        verb = "又遇到了"
+    out = [f"{where}{verb} {r.tier}【{r.variant}】！{_tags(r)}"]
+    if not again:
+        out += [LINE, *_body(r), LINE]
     if r.line:
         out.append(f"「{r.line}」")
     out.append(draw_footer(d))
@@ -120,13 +109,8 @@ MARK = {"R": "", "SR": "✦", "SSR": "✨", "UR": "🌈"}
 
 
 def multi_note(it: dict) -> str:
-    match it.get("outcome"):
-        case "star":
-            return "专属星辉 +1"
-        case "enhance":
-            return f"强化→{it['level']}"
-        case "max":
-            return f"满级 +{it['gain']}结晶"
+    if it.get("outcome") == "letter":
+        return "邀请函 +1"
     return "新！" if it["first"] else "新获得"
 
 
@@ -152,7 +136,7 @@ def _multi_tags(it: dict) -> str:
 def multi_summary(d: dict) -> list[str]:
     c = d["counts"]
     out = [" ".join(f"{t}×{c.get(t, 0)}" for t in reversed(TIERS) if t != "UR" or c.get(t))
-           + f" · 新图鉴 {d['new_dex']} · 强化 {d.get('enhanced', 0)} 次" + (f" · 结晶 +{d['gain']}" if d["gain"] else "")]
+           + f" · 新图鉴 {d['new_dex']}"]
     if d.get("lore"):
         names = [lo["variant"].removesuffix("惠惠") + (f"×{len(lo['fields'])}" if len(lo["fields"]) > 1 else "")
                  for lo in d["lore"]]
@@ -184,7 +168,8 @@ def _multi(d: dict) -> str:
     out = [f"🎉 {head}", LINE]
     for it in d["items"]:
         mark = MARK.get(it["tier"], "")
-        out.append(f"[{it['tier']}{mark}] {it['variant']}{_multi_tags(it)} {multi_note(it)} #{it['id']}")
+        ident = "" if it["outcome"] == "letter" else f" #{it['id']}"
+        out.append(f"[{it['tier']}{mark}] {it['variant']}{_multi_tags(it)} {multi_note(it)}{ident}")
     out.append(LINE)
     out += multi_summary(d)
     return "\n".join(out)
@@ -199,7 +184,7 @@ def _detail(d: dict) -> str:
     out.append(f"主人：{d['owner']}" + (f" · 故乡：{d['region']}" if d.get("region") else "")
                + (f" · {d['status']}" if d.get("status") else ""))
     out.extend(d.get("growth", []))
-    out += [LINE, *_body(r)]
+    out += [LINE, *_body(r), "种族值 · " + stats_line(r.species), "战斗值 · " + stats_line(r.combat)]
     if r.line:
         out += [LINE, f"「{r.line}」"]
     out += _lore_lines(d.get("lore"))
@@ -212,16 +197,16 @@ def _lore_lines(items: list[dict] | None) -> list[str]:
         return []
     out = [LINE + " 档案"]
     for it in items:
-        out.append(f"【{it['field']}】" + (it["text"] if it["unlocked"] else f"🔒 强化到 {it['need']} 解锁"))
+        out.append(f"【{it['field']}】" + (it["text"] if it["unlocked"] else f"🔒 达到 {it['need']} 解锁"))
     return out
 
 
 def _archive(d: dict) -> str:
-    out = [f"📜 惠惠档案 · {d.get('tier', '')}【{d['variant']}】", f"你的她强化到过的最高等级：{d['best']}"]
+    out = [f"📜 惠惠档案 · {d.get('tier', '')}【{d['variant']}】", f"档案进度 · {d['best']}"]
     out += _lore_lines(d["items"])
     locked = [it for it in d["items"] if not it["unlocked"]]
     if locked:
-        out.append(f"把她强化到 {locked[0]['need']}（查看「惠惠星辉」了解升星方法），就能解锁下一段档案。")
+        out.append(f"伙伴达到 {locked[0]['need']} 后解锁下一段档案。")
     return "\n".join(out)
 
 
@@ -262,7 +247,7 @@ def _ranking(d: dict) -> str:
     out = ["惠惠大陆冒险排行", LINE]
     for i, r in enumerate(d["rows"], 1):
         out.append(f"{i}. {_name(r['name'] or r['user_id'], r['title'])}  SSR {r['ssr']} 种"
-                   f"  图鉴 {r['kinds']}  满强化 {r['maxed']}")
+                   f"  图鉴 {r['kinds']}  满级 {r['maxed']}")
     return "\n".join(out)
 
 
@@ -274,7 +259,7 @@ def _bag(d: dict) -> str:
            f"今日对决：{d['duel']} · 派遣中：{d['dispatch']}",
            f"大陆探索：{d.get('explore', '-')} 个区域"]
     if d.get("starlight"):
-        out.append(d["starlight"] + " · 惠惠星辉")
+        out.append(d["starlight"] + " · 惠惠邀请函")
     if d["pity_left"] is not None:
         out.append(f"距保底：{d['pity_left']} 抽（必出 SSR 或 UR）")
     if d["wish"]:
@@ -314,15 +299,7 @@ def _harvest(d: dict) -> str:
     if d["still_out"]:
         out.append(f"还有 {d['still_out']} 只在冒险中")
     for f in d.get("finds") or []:
-        if f.get("kind") == "find" or f.get("outcome") == "star":
-            out.append(find_line(f))
-            continue
-        if f.get("outcome") == "enhance":
-            out.append(f"🌌 在极点又见到了传说中的 UR【{f['variant']}】，#{f['id']} 强化到了 {f['level']}！")
-        elif f.get("outcome") == "max":
-            out.append(f"🌌 在极点又见到了传说中的 UR【{f['variant']}】，她已满级，带回 {f['gain']} 个结晶")
-        else:
-            out.append(f"🌌 在极点发现了传说中的 UR【{f['variant']}】！她跟着回来了（#{f['id']}）")
+        out.append(find_line(f))
     for name in d.get("unlocked") or []:
         out.append(f"🗺 新区域解锁：【{name}】")
     out += _ach_lines(d.get("achievements"))
@@ -334,13 +311,10 @@ def _harvest(d: dict) -> str:
 def find_line(f: dict) -> str:
     """派遣冒险带回来的惠惠。"""
     who = f"#{f['by_id']} {f['by']}" + (f"在【{f['region']}】" if f.get("region") else "")
-    match f.get("outcome"):
-        case "star":
-            return f"{who}又遇到了{f['variant']}，专属星辉 +1"
-        case "enhance":
-            return f"🎒 {who}又遇到了 {f['tier']}【{f['variant']}】，#{f['id']} 强化到了 {f['level']}！"
-        case "max":
-            return f"🎒 {who}又遇到了 {f['tier']}【{f['variant']}】，她已满级，换成 {f['gain']} 个结晶"
+    if f.get("outcome") == "letter":
+        return f"{who}又遇到了 {f['tier']}【{f['variant']}】，邀请函 +1"
+    if f.get("kind") == "hidden":
+        return f"🌌 在极点发现了传说中的 UR【{f['variant']}】！她跟着回来了（#{f['id']}）"
     return (f"🎒 {who}遇到了 {f['tier']}【{f['variant']}】，带她一起回来了！（#{f['id']}"
             + ("，新图鉴" if f.get("first") else "") + "）")
 
@@ -377,8 +351,8 @@ def _report(d: dict) -> str:
             + (f"×{s['n']}" if s.get("n", 1) > 1 else "") + "）" for s in d["ssr"]))
     else:
         out.append("昨日无人出 SSR")
-    if d.get("maxed"):
-        out.append("⬆ 强化到 SSS：" + "、".join(f"{s['name']}（{s['variant']}）" for s in d["maxed"]))
+    if d.get("letters"):
+        out.append(f"✉ 本群共获得 {d['letters']} 张邀请函")
     if d["lucky"]:
         u = d["lucky"]
         out.append(f"🌟 欧皇：{u['name']}（SSR×{u['SSR']} SR×{u['SR']}）")
@@ -396,7 +370,7 @@ DOMAIN_MARK = {"done": "✅", "current": "🔨", "todo": "🔒"}
 
 
 def _domain(d: dict) -> str:
-    head = f"🏰 本群惠惠领域" + (f" · {d['base']}" if d["base"] else "")
+    head = "🏰 本群惠惠领域" + (f" · {d['base']}" if d["base"] else "")
     out = list(d.get("news") or [])
     if out:
         out.append(LINE)
@@ -427,7 +401,7 @@ def _domain(d: dict) -> str:
     return "\n".join(out)
 
 
-TAVERN_STATE = {"new": "🆕", "enhance": "⬆", "max": "⛔", "sold": "✔"}
+TAVERN_STATE = {"new": "🆕", "letter": "✉", "sold": "✔"}
 
 
 def tavern_foot(d: dict) -> str:
@@ -481,22 +455,22 @@ HELP_SECTIONS = {
 我的惠惠 [条件] [页码] / 惠惠图鉴 / 惠惠排行
 我的惠惠 智力 — 直接看五维，按智力从高到低排序
 我的惠惠 SSR 空闲 战力 2 — 筛选后按战力排序
-惠惠锁定 #编号 / 惠惠解锁 #编号 — 保护她免被分解、赠送和重铸
+惠惠锁定 #编号 / 惠惠解锁 #编号 — 防分解、赠送和修改天赋
 惠惠收藏 #编号 / 惠惠取消收藏 #编号 — 默认优先展示
 惠惠详情 #编号 — 五维、立绘、专长与档案
 惠惠立绘 #编号 — 单独发图，方便保存
-惠惠档案 变体名 — 她的设定（按强化等级解锁）
+惠惠档案 变体名 — 随等级解锁的故事
 惠惠背包 — 结晶、次数、心愿
 ━━━━━━━━━━
 稀有度 R / SR / SSR / UR：每种惠惠固定
-强化 A → S → SS → SSS：重复相遇默认自动升星，
-五维各 +1，依次解锁性格、好感度、潜能值和档案""",
+再次相遇时收到一张同款邀请函，原伙伴不变。
+惠惠邀请函 — 查看库存、邀请同款或换结晶""",
     "结晶": """惠惠结晶玩法
 惠惠流水 [页码] — 今日收入、支出与历史明细
 惠惠兑换 [次数] — 结晶换额外冒险，每次可兑换 1~20 次
 惠惠许愿 变体名 — 下一抽必出她
-惠惠重铸 #编号 — 生成候选五维，原值保留
-惠惠分解 #编号 — SSR 或强化 SS 及以上需在末尾加「确认」""",
+惠惠换取 天赋果 1 — 花结晶换养成道具，价格见「惠惠邀请函」
+惠惠分解 #编号 — 珍稀或培养过的伙伴按提示加「确认」""",
     "冒险": """冒险与社交
 惠惠地图 — 区域进度、丰收日和在外伙伴的位置
 惠惠派遣 #编号 [区域] / 惠惠收获（成功有机会带回惠惠）
@@ -512,19 +486,26 @@ HELP_SECTIONS = {
 惠惠BOSS / 惠惠讨伐榜 — 查看弱点、剩余生命和本群排名
 惠惠讨伐 — 自动选择最多 3 只空闲伙伴，直接出战
 惠惠讨伐 #1 #2 #3 — 指定 1 至 3 只，战斗结束立即归队
-弱点对应的属性越高，伤害越高。羁绊和稀有度也有加成。
+首领弱点、战斗五维、研习和羁绊决定伤害。每位出战伙伴获得 30 经验。
+Lv.20 解锁专长技能，Lv.50 强化。指定顺序时第一位是队长。
 每天默认 3 次。个人贡献分档发结晶，通关时参战者另得结晶，全群玩家获得额外抽数。""",
-    "星迹": """伙伴星迹 · A / S / SS / SSS 对应零至三星
-惠惠星辉 — 查看专属星辉、万能碎片、免费重铸
-惠惠自动升星 开启 / 关闭 — 设置下次重复相遇的处理方式
-惠惠升星 #编号 — 消耗 1 枚专属星辉，末尾加「万能」改用碎片
-惠惠星迹 #编号 / 惠惠资质 #编号 [页码] — 查看星迹和候选
-惠惠资质列表 [页码] — 查看所有待选伙伴
-惠惠继承 #编号 [候选号] — 用所选候选替换当前值
-惠惠保留 #编号 [候选号] — 保留原值，丢弃这份候选
-惠惠重铸 #编号 / 惠惠性格重塑 #编号 / 惠惠潜能开发 #编号
-生成候选时收费，R / SR / SSR / UR 分别为 3 / 8 / 20 / 40 结晶。""",
-    "养成": """研究院与伙伴养成
+    "养成": """伙伴养成 · 1 至 100 级
+惠惠养成 #编号 — 查看进度、种族值、战斗五维和讨伐技能
+派遣归来 +40 经验，出战讨伐 +30，在工地或研究院值班每小时 +8。
+Lv.20 和 Lv.50 自动进化。天赋影响工作，性格只改变战斗五维。
+惠惠换装 #编号 初始 / 二阶 / 三阶 / 自动 — 切换已解锁的立绘
+惠惠喂养 #编号 [数量] — 每个经验果 +50 经验
+惠惠特训 #编号 速度 — 消耗 1 本研习笔记，指定天赋 +1，上限 10
+惠惠性格 #编号 [高冷] — 预览后加「确认」使用性格手册
+惠惠洗练 #编号 — 使用 1 个天赋果，生成新五维供选择
+惠惠潜能开发 #编号 — 已解锁潜能可重抽，费用见「惠惠资质 #编号」
+惠惠资质 #编号 [页码] / 惠惠资质列表 — 对比候选，未选择时保留原值
+惠惠继承 #编号 [候选号] / 惠惠保留 #编号 [候选号] — 采用或丢弃候选
+惠惠邀请函 [页码] — 查看库存和道具价格
+惠惠邀请 龙女 — 用 1 张同款邀请函招募新伙伴，编号独立
+惠惠转化 龙女 [数量/全部] — 把邀请函换成结晶
+惠惠换取 天赋果 [数量] / 惠惠碎片兑换 龙女 — 用结晶换道具或用培养券换邀请函""",
+    "研究院": """研究院与伙伴互动
 惠惠主页 [@某人] — 等级、收集进度与称号
 惠惠互动 #编号 / 惠惠送礼 #编号 — 每只每天各一次，送礼优先用花束，默认 2 结晶
 惠惠详情 #编号 — 查看羁绊、技能与档案
@@ -541,13 +522,13 @@ HELP_SECTIONS = {
 惠惠扩建 [建筑名] — 提前开工，详见「惠惠帮助 经营」
 惠惠建造 #编号 — 派惠惠当建筑工（按力量每小时出力）
 惠惠收工 #编号 — 叫建筑工回来
-惠惠研究院 建造 — 主基地 LV.1 开放，详见「惠惠帮助 养成」
+惠惠研究院 建造 — 主基地 LV.1 开放，详见「惠惠帮助 研究院」
 惠惠酒馆 — 酒馆建成后，花结晶招募来投奔的惠惠
 惠惠招募 栏位号 / 惠惠酒馆刷新 — 招募 / 换一批""",
     "经营": """领域经营 · 一群一座城
 惠惠扩建 [建筑名] — 列出建筑或提前建一座，如「惠惠扩建 农场」
 惠惠自动建造 — 按每小时产量，一次补齐空缺建筑工
-惠惠农场 [收获] — 查看收成或领取花束和研习笔记
+惠惠农场 [收获] — 查看收成或领取花束、笔记、经验果和天赋果
 惠惠学院 [#编号] — 查看伙伴专长和学习费用
 惠惠研习 #编号 — 用笔记学一级，讨伐和远征获得加成
 惠惠神秘商店 / 惠惠购买 商品名 — 每周换货，每款每人限购一次
@@ -572,22 +553,23 @@ HELP_ALIASES = {"立绘": "抽卡", "收藏": "抽卡", "锁定": "抽卡", "流
                 "共建": "领域", "建造": "领域", "酒馆": "领域", "管理员": "管理"}
 HELP_ALIASES.update(dict.fromkeys(("扩建", "自动建造", "农场", "学院", "研习", "神秘商店", "购买", "远征",
                                    "远征基地", "纪念馆", "维护", "周常"), "经营"))
-HELP_ALIASES.update(dict.fromkeys(("投票", "台词", "研究院", "研究", "科技", "共研", "研发", "互动", "送礼", "主页", "羁绊", "等级"), "养成"))
+HELP_ALIASES.update(dict.fromkeys(("投票", "台词", "研究", "科技", "共研", "研发", "互动", "送礼", "主页", "羁绊"), "研究院"))
 HELP_ALIASES.update(dict.fromkeys(("BOSS", "boss", "首领", "世界BOSS", "讨伐榜"), "讨伐"))
-HELP_ALIASES.update(dict.fromkeys(("星辉", "资质", "升星", "重铸", "继承", "潜能", "性格"), "星迹"))
+HELP_ALIASES.update(dict.fromkeys(("星辉", "星迹", "资质", "升星", "重铸", "继承", "保留", "潜能", "性格", "等级",
+                                    "进化", "换装", "喂养", "特训", "洗练", "邀请", "邀请函", "转化", "换取", "碎片兑换"), "养成"))
 HELP_INDEX = """惠惠大陆大冒险 指令
 惠惠大陆大冒险 — 抓一只惠惠 · 惠惠十连 — 抽十只
 我的惠惠 / 惠惠背包 — 看看收获
 惠惠共建 — 每天一次，全群一起建惠惠领域
 ━━━━━━━━━━
 惠惠帮助 讨伐 — 每周世界 BOSS、队伍与奖励
-惠惠帮助 抽卡 — 抽卡、收藏、锁定、图鉴和强化
-惠惠帮助 结晶 — 流水、兑换、许愿、重铸、分解
+惠惠帮助 抽卡 — 抽卡、收藏、锁定、图鉴和稀有度
+惠惠帮助 结晶 — 流水、兑换、许愿、分解
 惠惠帮助 冒险 — 派遣、对决、赠送、任务、成就
 惠惠帮助 领域 — 共建、建筑工、酒馆
 惠惠帮助 经营 — 农场、学院、商店、远征、周常
-惠惠帮助 星迹 — 资质继承、升星、重铸保护
-惠惠帮助 养成 — 研究院、羁绊、冒险等级
+惠惠帮助 养成 — 等级进化、性格、天赋、邀请函
+惠惠帮助 研究院 — 科技、羁绊、冒险等级
 惠惠帮助 管理 — 管理员指令
 惠惠帮助 全部 — 一次看完"""
 HELP = "惠惠大陆大冒险 指令\n" + "\n".join(f"{HELP_LINE}\n{t}" for t in HELP_SECTIONS.values())

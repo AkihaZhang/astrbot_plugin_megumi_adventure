@@ -107,16 +107,20 @@ class PersistenceTest(unittest.TestCase):
         self.assertEqual(self.db.day_draws("g", self.svc.today()), [])
         self.assertTrue(self.svc.draw("g", "u", "甲").data["tip"])
 
-    def test_restart_does_not_share_recipient_enhancements_with_sender(self):
+    def test_restart_does_not_share_recipient_progress_with_sender(self):
         item = self.svc.draw("g", "u", "甲").data
         variant = item["result"].variant
         self.svc.gift("g", "u", item["id"], "v")
         self.db.update_player("g", "v", wish=variant)
         self.svc.draw("g", "v", "乙")
+        self.db.update_player("g", "v", fruit=6)
+        self.svc.partner("g", "v", "喂养", item["id"], "6")
         self.db.close()
         self.open_db()
         self.assertEqual(self.db.dex_best("g", "u", variant), 0)
         self.assertEqual(self.db.dex_best("g", "v", variant), 1)
+        self.assertEqual(self.db.starlight("g", "v"), {variant: 1})
+        self.assertFalse(self.db.starlight("g", "u"))
 
     def test_newcomer_can_claim_after_completion_without_fake_contribution(self):
         self.svc.cobuild("g", "u", "甲")
@@ -244,6 +248,6 @@ class PersistenceTest(unittest.TestCase):
         self.db.update_player("g", "u", wish=item["result"].variant)
         self.db.close()
         self.open_db()
-        self.assertEqual(self.svc.draw("g", "u", "甲").data["outcome"], "enhance")
+        self.assertEqual(self.svc.draw("g", "u", "甲").data["outcome"], "letter")
         row = self.db.get_megumi("g", i)
         self.assertTrue(row["locked"] and row["favorite"])

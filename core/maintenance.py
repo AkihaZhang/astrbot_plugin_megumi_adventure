@@ -38,6 +38,8 @@ def check_resources(path: Path) -> bool:
     return (bool(t.lore and t.builds and t.unlocked_regions(0))
             and all(r.focus in STAT_NAMES for r in t.regions)
             and all((path.parent / "portraits" / f"{v.name}.jpg").stat().st_size > 0 for v in t.all_variants())
+            and all((path.parent / "evolutions" / f"{v.name}-{n}.jpg").stat().st_size > 0
+                    for v in t.all_variants() for n in (1, 2))
             and all((path.parent / name).stat().st_size > 0 for name in files))
 
 

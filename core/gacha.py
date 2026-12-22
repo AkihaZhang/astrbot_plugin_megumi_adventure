@@ -8,22 +8,20 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 from pathlib import Path
 
+from . import partners
 from .legacy import variant_name
+from .partners import STAT_NAMES
 
 # 稀有度：每个变体固定。常驻 R/SR/SSR，隐藏款 UR
 TIERS = ["R", "SR", "SSR", "UR"]
 TIER_RANK = {t: i for i, t in enumerate(TIERS)}
 ROLL_TIERS = ["R", "SR", "SSR"]  # 抽卡时按权重抽的稀有度（UR 只来自隐藏款）
-# 强化等级：新抽到是 A，重复抽到同一变体强化一级，最高 SSS
+# 仅用于解码旧卡、档案和迁移前的候选，不能用来计算伙伴等级。
 LEVELS = ["A", "S", "SS", "SSS"]
 LEVEL_RANK = {r: i for i, r in enumerate(LEVELS)}
-MAX_LEVEL = LEVELS[-1]
-STAT_NAMES = ["力量", "智力", "体力", "速度", "魅力"]
 STAT_MAX = 10
 # 区域沿用旧版地图的逻辑坐标，渲染时按底图尺寸换算。
 MAP_W, MAP_H = 786, 743
-# 稀有度越高，五维初始随机范围越高；每强化一级五维各 +1
-STAT_RANGE = {"R": (1, 6), "SR": (2, 7), "SSR": (3, 8), "UR": (4, 9)}
 # 潜能值档位：(上限, 名称)
 BURST_TIERS = [(20, "微弱"), (40, "普通"), (60, "充盈"), (80, "澎湃"), (100, "⭐极致")]
 TOP_BURST_TIER = BURST_TIERS[-1][1]
@@ -49,7 +47,7 @@ def short_name(name: str) -> str:
 @dataclass
 class Variant:
     name: str
-    bonus: dict[str, int] = field(default_factory=dict)
+    bonus: dict[str, int] = field(default_factory=dict)  # 兼容旧模板，新天赋不再叠加职业偏移
     lines: list[str] = field(default_factory=list)
     festival: str | None = None  # 节日名称，常驻为 None
     hidden: bool = False
@@ -146,7 +144,7 @@ class Festival:
         return md >= self.start or md <= self.end
 
 
-# 惠惠档案：字段与解锁所需强化等级
+# 惠惠档案：保留旧档案序号，显示时映射到等级门槛
 # 适用职位是可选字段，没写的变体不显示
 LORE_FIELDS = [("出身", "A"), ("生活轨迹", "S"), ("适用职位", "S"), ("某些记录", "SS"), ("超级惠惠派对", "SSS")]
 
@@ -212,7 +210,7 @@ class Templates:
         )
 
     def lore_view(self, variant_name: str, best_rank: int | None) -> list[dict]:
-        """按强化等级给出档案：只列出写了内容的字段，没达到等级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
+        """按已解锁的章节给出档案：只列出写了内容的字段，没达到等级的标成未解锁。best_rank 为 None 表示还没遇到过。"""
         entry = self.lore.get(variant_name) or {}
         v = self.find(variant_name)
         if v is not None and v.reward and best_rank is not None:
@@ -223,7 +221,7 @@ class Templates:
             if not text:
                 continue
             unlocked = best_rank is not None and best_rank >= LEVEL_RANK[need]
-            out.append({"field": field_name, "need": need, "unlocked": unlocked, "text": text if unlocked else ""})
+            out.append({"field": field_name, "need": f"Lv.{partners.ARCHIVE[LEVEL_RANK[need]]}", "unlocked": unlocked, "text": text if unlocked else ""})
         return out
 
     def new_lore(self, variant_name: str, old_rank: int | None, new_rank: int) -> list[str]:
@@ -281,20 +279,55 @@ class Templates:
 
 @dataclass
 class DrawResult:
-    """一只惠惠的当前状态。tier 是变体固定的稀有度，level 是强化等级。"""
+    """level 只保留旧存档标记。实际等级使用 lv，经验和换装偏好由独立数据列提供。"""
     variant: str
     level: str
     stats: dict[str, int]
     line: str
     tier: str = "R"
     festival: str | None = None
-    personality: str | None = None  # 强化到 S 解锁
-    affection: int | None = None  # 强化到 SS 解锁，好感度 %
-    courage: int | None = None  # 强化到 SS 解锁，胆量 %
-    burst: int | None = None  # 强化到 SSS 解锁，潜能值
+    personality: str | None = None  # 招募即有
+    affection: int | None = None  # 20 级解锁，好感度 %
+    courage: int | None = None  # 20 级解锁，胆量 %
+    burst: int | None = None  # 50 级解锁，潜能值
     pity_triggered: bool = False
     hidden: bool = False
     wished: bool = False
+    xp: int = 0
+    outfit: int = -1
+
+    @property
+    def lv(self) -> int:
+        return partners.level(self.xp)
+
+    @property
+    def label(self) -> str:
+        return f"Lv.{self.lv}"
+
+    @property
+    def phase(self) -> int:
+        return sum(self.lv >= lv for lv in partners.EVOLVE)
+
+    @property
+    def archive_rank(self) -> int:
+        return max(self.rank, sum(self.lv >= lv for lv in partners.ARCHIVE[1:]))
+
+    @property
+    def form(self) -> str:
+        return partners.PROFILES.get(self.variant, partners.FALLBACK)[self.phase]
+
+    @property
+    def portrait(self) -> str:
+        look = self.outfit if 0 <= self.outfit <= self.phase else self.phase
+        return f"{self.variant}-{look}" if look else self.variant
+
+    @property
+    def species(self) -> dict[str, int]:
+        return partners.species(self.variant, self.phase)
+
+    @property
+    def combat(self) -> dict[str, int]:
+        return partners.abilities(self)
 
     @property
     def burst_tier(self) -> str | None:
@@ -302,7 +335,7 @@ class DrawResult:
 
     @property
     def rank(self) -> int:
-        """强化等级序号 0~3。"""
+        """旧版星级 0~3，升级时不变。"""
         return LEVEL_RANK[self.level]
 
     @property
@@ -311,7 +344,7 @@ class DrawResult:
 
     @property
     def maxed(self) -> bool:
-        return self.level == MAX_LEVEL
+        return self.lv == partners.CAP
 
     @property
     def stat_total(self) -> int:
@@ -323,7 +356,7 @@ class DrawResult:
     @classmethod
     def from_dict(cls, data: dict) -> DrawResult:
         data = dict(data)
-        if "level" not in data and "rarity" in data:  # 2.0 以前叫 rarity（评级），现在就是强化等级
+        if "level" not in data and "rarity" in data:  # 兼容 2.0 以前的评级和 2.x 的强化等级
             data["level"] = data.pop("rarity")
         known = {k: data[k] for k in cls.__dataclass_fields__ if k in data}
         return cls(**known)
@@ -392,27 +425,23 @@ class GachaEngine:
         w = [self.weights.get(v.tier, 1.0) or 1.0 for v in fest]
         return self.rng.choices(fest, weights=w)[0]
 
-    def roll_stats(self, tier: str, variant: Variant, level: str = "A") -> dict[str, int]:
-        lo, hi = STAT_RANGE.get(tier, STAT_RANGE["R"])
-        up = LEVEL_RANK[level]
-        # 加成可以是负数（例如剑士智力 -1），结果限制在 1~10；固定属性（建筑惠惠的力量）不随机
-        return {
-            name: max(1, min(STAT_MAX, int(variant.fixed[name]) if name in variant.fixed
-                             else self.rng.randint(lo, hi) + int(variant.bonus.get(name, 0)) + up))
-            for name in STAT_NAMES
-        }
+    def roll_stats(self, variant: Variant) -> dict[str, int]:
+        return {key: (int(variant.fixed[key]) if key in variant.fixed else self.rng.randint(1, STAT_MAX))
+                for key in STAT_NAMES}
 
-    def _unlock_traits(self, r: DrawResult) -> list[str]:
-        """按强化等级补齐性格、好感度、潜能值，返回这次新出现的项。"""
+    def unlock_traits(self, r: DrawResult) -> list[str]:
+        """补齐进化特质，已获得的特质不会因等级迁移或养成而重置。"""
         new = []
-        if r.rank >= LEVEL_RANK["S"] and r.personality is None:
-            r.personality = self.rng.choice(self.t.personalities)
-            new.append(f"性格：{r.personality}")
-        if r.rank >= LEVEL_RANK["SS"] and r.affection is None:
-            r.affection = self.rng.randint(10, 100)
-            r.courage = self.rng.randint(10, 100)
-            new.append(f"好感度 {r.affection}% / 胆量 {r.courage}%")
-        if r.rank >= LEVEL_RANK["SSS"] and r.burst is None:
+        if r.personality is None:
+            r.personality = self.rng.choice(self.t.personalities or ["认真"])
+        if r.archive_rank >= 2:
+            if r.affection is None:
+                r.affection = self.rng.randint(10, 100)
+                new.append(f"好感度 {r.affection}%")
+            if r.courage is None:
+                r.courage = self.rng.randint(10, 100)
+                new.append(f"胆量 {r.courage}%")
+        if r.archive_rank >= 3 and r.burst is None:
             r.burst = self.rng.randint(1, 100)
             new.append(f"潜能值 {r.burst}（{r.burst_tier}）")
         return new
@@ -422,53 +451,46 @@ class GachaEngine:
             variant=variant.name,
             level=level,
             tier=variant.tier,
-            stats=self.roll_stats(variant.tier, variant, level),
+            stats=self.roll_stats(variant),
             line=self.rng.choice(variant.lines) if variant.lines else "",
             festival=variant.festival,
             pity_triggered=pity_triggered,
             hidden=variant.hidden,
         )
-        self._unlock_traits(result)
+        self.unlock_traits(result)
         return result
 
-    def enhance(self, old: DrawResult) -> tuple[DrawResult, list[str]]:
-        """强化一级：五维各 +1（上限 10），解锁这一级的新特质。返回 (新状态, 新解锁的项)。"""
-        new = DrawResult.from_dict(old.to_dict())
-        new.level = LEVELS[min(old.rank + 1, len(LEVELS) - 1)]
-        new.stats = {k: min(STAT_MAX, v + 1) for k, v in old.stats.items()}
-        new.pity_triggered = new.wished = False
-        v = self.t.find(old.variant)
-        if v and v.lines:
-            new.line = self.rng.choice(v.lines)
-        return new, self._unlock_traits(new)
-
-    def draw(
+    def encounter(
         self, pity_count: int = 0, today: date | None = None, wish: Variant | None = None,
         force_festival: bool = False, min_tier: str | None = None,
-    ) -> DrawResult:
-        """抽一只（新抽到的状态，强化等级 A）。
+    ) -> tuple[Variant, bool, bool]:
+        """只决定变体、保底与许愿。没有新伙伴时不生成天赋。
         优先兑现许愿，再判隐藏款。限定保底兼顾 SSR 和十连最低档，无法兼顾时保留限定计数。"""
         today = today or date.today()
         if wish is not None:
-            result = self.build(wish)
-            result.wished = True
-            return result
+            return wish, False, True
         # 隐藏款：极低概率，稀有度 UR
         if self.t.hidden and self.hidden_rate > 0 and self.rng.random() < self.hidden_rate:
-            return self.build(self.rng.choice(self.t.hidden))
+            return self.rng.choice(self.t.hidden), False, False
         if force_festival:
             due = self.pity_due(pity_count)
             if fest := self.pick_festival(today, "SSR" if due else min_tier):
-                return self.build(fest, pity_triggered=due)
+                return fest, due, False
         tier, triggered = self.roll_tier(pity_count)
         if min_tier and TIER_RANK[tier] < TIER_RANK[min_tier]:
             tier = min_tier
-        return self.build(self.pick_variant(tier, today), pity_triggered=triggered)
+        return self.pick_variant(tier, today), triggered, False
+
+    def draw(self, pity_count=0, today=None, wish=None, force_festival=False, min_tier=None) -> DrawResult:
+        variant, triggered, wished = self.encounter(pity_count, today, wish, force_festival, min_tier)
+        result = self.build(variant, pity_triggered=triggered)
+        result.wished = wished
+        return result
 
     def reroll(self, old: DrawResult) -> DrawResult:
         """生成五维候选，已解锁的性格、好感、胆量和潜能保持原值。"""
         variant = self.t.find(old.variant) or Variant(name=old.variant, tier=old.tier)
-        return replace(old, stats=self.roll_stats(old.tier, variant, old.level))
+        return replace(old, stats=self.roll_stats(variant))
 
     @staticmethod
     def next_pity(pity_count: int, result: DrawResult) -> int:

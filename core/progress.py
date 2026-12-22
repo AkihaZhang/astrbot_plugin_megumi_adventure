@@ -22,7 +22,7 @@ class Achievement:
 ACHIEVEMENTS = [
     Achievement("first_draw", "初入大陆", "第一次抓到惠惠", 5),
     Achievement("first_ssr", "金光闪闪", "第一次抓到 SSR", 10),
-    Achievement("first_sss", "千锤百炼", "把一只惠惠强化到 SSS", 20),
+    Achievement("first_sss", "千锤百炼", "把一只惠惠培养至 Lv.50", 20),
     Achievement("dex_10", "小有收藏", "图鉴集齐 10 种常驻", 15),
     Achievement("dex_all", "图鉴大师", "集齐全部常驻变体", 100),
     Achievement("festival", "节日限定", "抓到任意节日限定", 10),
@@ -61,9 +61,9 @@ class PlayerProgress:
         self.all_achs = ACHIEVEMENTS + region_achs
         self.ach_by_name = {a.name: a for a in self.all_achs}
 
-    def unlock(self, gid: str, uid: str, today: str, result: DrawResult | None) -> list[dict]:
+    def unlock(self, gid: str, uid: str, today: str, result: DrawResult | None, *, only=None) -> list[dict]:
         have = self.db.achievements(gid, uid)
-        todo = [a for a in self.all_achs if a.key not in have]
+        todo = [a for a in self.all_achs if a.key not in have and (only is None or a.key in only)]
         if not todo:
             return []
         p = self.db.get_player(gid, uid, today)
@@ -88,7 +88,7 @@ class PlayerProgress:
                 case "first_ssr":
                     return bool(dex & ssr)
                 case "first_sss":
-                    return (result is not None and result.maxed) or any(r.maxed for r in held())
+                    return (result is not None and result.phase == 2) or any(r.phase == 2 for r in held())
                 case "dex_10":
                     return len(dex & regular) >= 10
                 case "dex_all":

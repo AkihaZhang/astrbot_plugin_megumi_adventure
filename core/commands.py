@@ -90,3 +90,43 @@ def star(text: str):
         if n:
             return action, i, n
     return None
+
+
+PARTNER_PATTERN = r"^惠惠(邀请函|邀请|转化|换取|碎片兑换|养成|喂养|特训|换装|性格(?!重塑))(.*)$"
+
+
+def partner(text: str):
+    """返回动作、伙伴编号或名称、选项、是否确认。禁止错误数量回退成一份。"""
+    match = re.fullmatch(PARTNER_PATTERN, text.strip())
+    if not match:
+        return None
+    action, args = match[1], match[2].split()
+    if action == "邀请函":
+        if not args or (len(args) == 1 and count(args[0], maximum=10**6)):
+            return action, args[0] if args else "", "", False
+        return None
+    if not args:
+        return None
+    target = args[0]
+    option = args[1] if len(args) > 1 else ""
+    if action in ("邀请", "碎片兑换"):
+        return (action, target, "", False) if len(args) == 1 else None
+    if action in ("转化", "换取"):
+        if len(args) > 2:
+            return None
+        if action == "转化" and option == "全部":
+            return action, target, option, False
+        limit = 999 if action == "换取" else 10**6
+        return (action, target, option, False) if count(option, default=1, maximum=limit) else None
+    i = card_id(target)
+    if not i:
+        return None
+    if action == "性格":
+        if len(args) <= 2 or (len(args) == 3 and args[-1] == "确认"):
+            return action, i, option, len(args) == 3
+        return None
+    if action == "喂养" and len(args) <= 2 and count(option, default=1, maximum=999):
+        return action, i, option, False
+    if action == "养成" and len(args) == 1 or action in ("特训", "换装") and len(args) == 2:
+        return action, i, option, False
+    return None

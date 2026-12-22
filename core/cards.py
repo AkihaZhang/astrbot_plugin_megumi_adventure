@@ -10,11 +10,10 @@ import base64
 from functools import lru_cache
 from pathlib import Path
 
-from . import portraits, radar
+from . import partners, portraits, radar
 from .gacha import MAP_H, MAP_W, STAT_NAMES, TIERS, DrawResult
 from .render import draw_extras, draw_footer, multi_note, multi_summary, tavern_foot
 from .service import Reply
-from .stars import stars
 
 RENDER_OPTIONS = {"type": "jpeg", "quality": 92, "full_page": True}
 MAP_PATH = Path(__file__).resolve().parent.parent / "resources" / "map.png"
@@ -224,30 +223,38 @@ MEGUMI_TMPL = BASE_CSS + """
     {% endfor %}
   </div>
   {% endif %}
+  {% if detail %}
+  <div class="sec" style="display:grid;grid-template-columns:1.3fr repeat(5,1fr);text-align:center;gap:.4rem;font-size:.77rem">
+    <span></span>{% for k,t,s,c in abilities %}<span style="opacity:.7">{{ k }}</span>{% endfor %}
+    <span>天赋</span>{% for k,t,s,c in abilities %}<b>{{ t }}</b>{% endfor %}
+    <span>种族值</span>{% for k,t,s,c in abilities %}<b>{{ s }}</b>{% endfor %}
+    <b style="color:var(--ac)">战斗值</b>{% for k,t,s,c in abilities %}<b style="color:var(--ac)">{{ c }}</b>{% endfor %}
+  </div>
+  {% endif %}
   <div class="sec traits">
     {% if r.personality %}
-      <div class="trait"><div class="k">性格</div><div class="v">{{ r.personality }}</div></div>
+      <div class="trait"><div class="k">性格 · {{ nature }}</div><div class="v">{{ r.personality }}</div></div>
     {% else %}
-      <div class="trait locked"><div class="k">性格</div><div class="v">强化到 S 解锁</div></div>
+      <div class="trait locked"><div class="k">性格</div><div class="v">中性</div></div>
     {% endif %}
     {% if r.affection is not none %}
       <div class="trait"><div class="k">好感度 / 胆量</div><div class="v">{{ r.affection }}% / {{ r.courage }}%</div></div>
     {% else %}
-      <div class="trait locked"><div class="k">好感度 / 胆量</div><div class="v">强化到 SS 解锁</div></div>
+      <div class="trait locked"><div class="k">好感度 / 胆量</div><div class="v">Lv.20 解锁</div></div>
     {% endif %}
     {% if r.burst is not none %}
       <div class="trait wide"><div class="k">潜能值</div>
         <div class="burst"><b>{{ r.burst }}</b><span>{{ burst_tier }}</span></div>
         <div class="meter"><i style="width: {{ r.burst }}%"></i></div></div>
     {% else %}
-      <div class="trait wide locked"><div class="k">潜能值</div><div class="v">强化到 SSS 解锁</div></div>
+      <div class="trait wide locked"><div class="k">潜能值</div><div class="v">Lv.50 解锁</div></div>
     {% endif %}
   </div>
   {% if r.line %}<div class="quote">「{{ r.line }}」</div>{% endif %}
   {% if lore %}<div class="sec">
     <div class="subhead">档案</div>
     {% for it in lore %}<div class="lore {{ '' if it.unlocked else 'locked' }}"><b>{{ it.field }}</b>
-      <span>{% if it.unlocked %}{{ it.text }}{% else %}强化到 {{ it.need }} 解锁{% endif %}</span></div>{% endfor %}
+      <span>{% if it.unlocked %}{{ it.text }}{% else %}达到 {{ it.need }} 解锁{% endif %}</span></div>{% endfor %}
   </div>{% endif %}
   {% for e in extras %}<div class="extra">{{ e }}</div>{% endfor %}
   <div class="foot"><span>{{ foot }}</span><span>{{ owner|e }}</span></div>
@@ -277,7 +284,7 @@ COLLECTION_TMPL = BASE_CSS + """
     <div class="counts">{% for c in counts %}<div class="count"><b>{{ c.n }}</b><span>{{ c.r }}</span></div>{% endfor %}</div>
   </div></div>
   <div class="sec list roster">
-    <div class="row labels"><span>编号</span><span class="number">稀有度</span><span style="padding-left:.18rem">伙伴 / 强化</span>
+    <div class="row labels"><span>编号</span><span class="number">稀有度</span><span style="padding-left:.18rem">伙伴 / 等级</span>
       {% for k in stat_names %}<span class="number{{ ' selected' if k == sort_stat }}">{{ k }}</span>{% endfor %}
     </div>
     {% for it in items %}
@@ -358,7 +365,7 @@ RANK_TMPL = BASE_CSS + """
 <div class="card r-SSR">
   <div class="head"><div><div class="kicker">本群排行</div><div class="name">惠惠大陆冒险榜</div></div></div>
   <div class="sec list rank">
-    <div class="row hdr"><span></span><span></span><span class="num">SSR</span><span class="num">图鉴</span><span class="num">满强化</span></div>
+    <div class="row hdr"><span></span><span></span><span class="num">SSR</span><span class="num">图鉴</span><span class="num">满级</span></div>
     {% for r in rows %}
     <div class="row {{ 'top' if loop.index <= 3 }}"><span class="no">{{ loop.index }}</span>
       <span>{% if r.title %}<span class="title">【{{ r.title }}】</span>{% endif %}{{ (r.name or r.user_id)|e }}</span>
@@ -541,6 +548,8 @@ def _tavern_data(d: dict) -> dict:
 def _multi_data(d: dict) -> dict:
     best = d["best"]["result"]
     data = _megumi_data(best)
+    if d["best"].get("letter"):
+        data["tags"][0] = "同款邀请函"
     items = []
     for it in d["items"]:
         notes = ["新图鉴" if it["first"] and it["outcome"] == "new" else multi_note(it)]
@@ -574,7 +583,7 @@ def tier_counts(counts: dict) -> list[dict]:
 
 
 def _megumi_data(r: DrawResult) -> dict:
-    tags = [f"强化 {r.level} {stars(r.rank)}"]
+    tags = [f"{r.label} · {r.form}"]
     if r.hidden:
         tags.append("隐藏款")
     if r.festival:
@@ -583,9 +592,12 @@ def _megumi_data(r: DrawResult) -> dict:
         tags.append("心愿达成")
     if r.pity_triggered:
         tags.append("保底")
+    species, combat = r.species, r.combat
     return {
+        "nature": partners.nature_text(r.personality),
+        "abilities": [(k, r.stats[k], species[k], combat[k]) for k in STAT_NAMES],
         "r": r.to_dict(), "burst_tier": (r.burst_tier or "").replace("⭐", "★"),
-        "portrait_name": r.variant, "radar": radar.geometry(r.stats), "maxed": r.maxed,
+        "portrait_name": r.portrait, "radar": radar.geometry(r.stats), "maxed": r.maxed,
         "stats": [{"k": k, "v": r.stats.get(k, 0)} for k in STAT_NAMES], "tags": tags,
     }
 
@@ -601,15 +613,20 @@ def _build(reply: Reply) -> tuple[str, dict] | None:
         case "draw":
             if d.get("compact"):
                 return None
-            data = _megumi_data(d["result"])
-            again = d.get("outcome") in ("enhance", "max", "star")
-            kicker = (f"你在{d['region']}" if d.get("region") else "你从惠惠大陆") + ("又遇到了" if again else "抓到了")
+            card = d["result"]
+            if d["outcome"] == "letter":
+                short = card.variant.removesuffix("惠惠")
+                return SUMMARY_TMPL, dict(
+                    name=f"{card.variant} · 邀请函 +1", top=card.tier, portrait_name=card.portrait,
+                    kicker=f"{d.get('source', '惠惠大陆')} · {card.tier} · 重逢",
+                    caption=f"已有伙伴 #{d['id']} {card.label} · {card.form}", pct=card.lv,
+                    news=[line.lstrip("🏅🎁🎉✅💡 ") for line in draw_extras(d)],
+                    sections=[("使用邀请函", [f"惠惠邀请 {short} · 招募一只独立的新伙伴",
+                                             f"惠惠转化 {short} · 换取结晶"])], foot=draw_footer(d))
+            data = _megumi_data(card)
+            kicker = (f"你在{d['region']}" if d.get("region") else "你从惠惠大陆") + "抓到了"
             if d.get("source"):
                 kicker = f"你在{d['source']}招募了"
-            if d.get("outcome") == "enhance":
-                kicker += f" · 强化 {d['from_level']} → {d['result'].level}"
-            elif d.get("outcome") == "max":
-                kicker += " · 已满级"
             data.update(kicker=kicker, foot=draw_footer(d), owner=d["owner"],
                         extras=[e.replace("📖 ", "").replace("🏅 ", "").replace("💡 ", "").replace("📜 ", "").replace("✅ ", "").replace("🎉 ", "").replace("🎁 ", "").replace("⬆ ", "").replace("⭐", "★")
                                 for e in draw_extras(d)])
@@ -619,6 +636,7 @@ def _build(reply: Reply) -> tuple[str, dict] | None:
             extras = [d["headline"]] if d.get("headline") else []
             extras.extend(d.get("growth", []))
             data["bonded"] = d.get("bonded", False)
+            data["detail"] = True
             extras += [f"解锁成就【{a['name']}】，奖励 {a['reward']} 结晶" for a in d.get("achievements") or []]
             kicker = f"#{d['id']}" + (f" · 故乡 {d['region']}" if d.get("region") else "")
             data.update(kicker=kicker, owner=f"主人：{d['owner']}", extras=extras, lore=d.get("lore") or [],

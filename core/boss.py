@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 import random
 from datetime import timedelta
+from itertools import permutations
 
 from . import academy
-from .gacha import TIER_RANK
+from .partners import NAVIGATOR
 
 # 键随周记录持久化，旧键须保留。每群按独立的随机顺序轮换。
 BOSSES = {
@@ -20,9 +21,49 @@ BOSSES = {
 
 
 def power(row, weakness):
+    stats = row["result"].combat
+    return ((sum(stats.values()) + 2 * stats.get(weakness, 0)) / 9
+            + row["bond"] // 10 + academy.bonus(row, weakness))
+
+
+# 每种伙伴沿用自己的专长名。技能的条件由专长类型决定，便于组队时记忆。
+TRIGGERS = {"力量": "命中弱点", "智力": "首领弱点不是智力", "速度": "排在第二位",
+            "体力": "担任队长", "魅力": "全队有三种不同专长"}
+
+
+def skill_text(row):
     card = row["result"]
-    return (card.stat_total + 3 * TIER_RANK[card.tier] + 2 * card.stats.get(weakness, 0)
-            + row["bond"] // 10 + academy.bonus(row, weakness) + (2 if card.rank >= 2 else 0))
+    title, focus = academy.course(row)
+    if card.variant == NAVIGATOR:
+        return "星图测绘 · 带队时，专长命中弱点的第 2 位伤害 +10%，Lv.50 起也覆盖第 3 位。"
+    return f"{title} · {TRIGGERS[focus]}时自身伤害 +6%，Lv.50 起 +12%。"
+
+
+def skill_bonuses(team, weakness):
+    """百分数按受益者累加。星海队长的标记对每个对应位置最多判定一次。"""
+    roles = [academy.course(row)[1] for row in team]
+    bonus = [0] * len(team)
+    for n, row in enumerate(team):
+        card, focus = row["result"], roles[n]
+        if not card.phase:
+            continue
+        if card.variant == NAVIGATOR:
+            if n == 0:
+                for pos in range(1, min(len(team), card.phase + 1)):
+                    if roles[pos] == weakness:
+                        bonus[pos] += 10
+            continue
+        trigger = {"力量": focus == weakness, "智力": focus != weakness, "速度": n == 1,
+                   "体力": n == 0, "魅力": len(set(roles)) == 3}
+        if trigger[focus]:
+            bonus[n] += 6 * card.phase
+    return bonus
+
+
+def strike(team, weakness, rolls):
+    boosts = skill_bonuses(team, weakness)
+    return [int(power(row, weakness) * roll * (100 + bonus) / 100 + 0.5)
+            for row, roll, bonus in zip(team, rolls, boosts)]
 
 
 def select_kind(gid, monday):
@@ -34,14 +75,16 @@ def select_kind(gid, monday):
 def choose_team(rows, ids, weakness):
     idle = {r["id"]: r for r in rows}
     if not ids:
-        return sorted(rows, key=lambda r: (-power(r, weakness), r["id"]))[:3]
+        best = sorted(rows, key=lambda r: (-power(r, weakness), r["id"]))[:3]
+        return list(max(permutations(best), key=lambda a: sum(strike(a, weakness, [10] * len(a)))))
     if len(ids) > 3 or len(set(ids)) != len(ids) or any(i not in idle for i in ids):
         return []
     return [idle[i] for i in ids]
 
 
 class WorldBoss:
-    def __init__(self, db, economy, templates, config):
+    def __init__(self, db, economy, templates, config, award):
+        self.award = award
         self.db, self.economy, self.t, self.config = db, economy, templates, config
 
     def cfg(self, key, default):
@@ -52,11 +95,14 @@ class WorldBoss:
         state = self.db.boss_get(gid, week)
         if state:
             return state
-        active = self.db.active_count(gid, (today - timedelta(days=6)).isoformat(), today.isoformat())
+        levels = self.db.active_levels(gid, (today - timedelta(days=6)).isoformat(), today.isoformat())
         # 单人保底，之后按每名活跃玩家增加 65%，最多按 20 人计算。
-        scale = 100 + 65 * min(19, max(0, active - 1))
+        scale = 100 + 65 * min(19, max(0, len(levels) - 1))
+        # 首次生成时定档：活跃玩家各取最高伙伴等级，平均 10 级以下不加血，100 级最多翻倍。
+        avg = sum(levels) // max(1, len(levels))
+        growth = 100 + max(0, avg - 10) * 100 // 90
         base = max(1, min(1000000, self.cfg("hp_per_day", 750)))
-        hp = base * (7 - today.weekday()) * scale // 100
+        hp = base * (7 - today.weekday()) * scale * growth // 10000
         self.db.boss_start(gid, week, select_kind(gid, monday), hp)
         return self.db.boss_get(gid, week)
 
@@ -93,7 +139,8 @@ class WorldBoss:
                 return "请选择自己在本群的 1 至 3 只空闲惠惠，编号不能重复。发送「我的惠惠 空闲」查看。"
             used += 1
             rng = random.Random(f"fight:{gid}:{day}:{uid}:{used}")
-            damage = min(hp, sum(power(row, weak) * rng.randint(9, 11) for row in team))
+            hits = strike(team, weak, [rng.randint(9, 11) for _ in team])
+            damage = min(hp, sum(hits))
             hp -= damage
             self.db.update_player(gid, uid, name=name)
             self.db.boss_hit(gid, week, uid, hp, total + damage, day, used)
@@ -102,13 +149,23 @@ class WorldBoss:
             line = self.t.voices.get(captain, {}).get("battle")
             if line:
                 news.append(f"{captain}「{line}」")
-            news.append("、".join(f"#{r['id']} {r['result'].variant}" for r in team) + f" · 造成 {damage:,} 伤害")
+            boosts = skill_bonuses(team, weak)
+            for row, bonus, hit in zip(team, boosts, hits):
+                card = row["result"]
+                extra = f" · 技能 +{bonus}%" if bonus else ""
+                focus = academy.course(row)[1]
+                news.append(f"#{row['id']} {card.variant} {card.label} · {focus} · {hit} 伤害{extra}")
+            news.append(f"实际扣血 {damage:,} · 出战伙伴各获 30 经验，满级为止")
+            for row in team:
+                earned = self.award(gid, row, 30)
+                if "→" in earned:
+                    news.append(earned)
             reward = 3 * (min(3, (total + damage) // 1000) - min(3, total // 1000))
             shards = int(total == 0) + int(total < 1000 <= total + damage)
             if shards:
                 p = self.db.get_player(gid, uid, day)
                 self.db.update_player(gid, uid, shards=p["shards"] + shards)
-                news.append(f"个人贡献 · 万能星辉碎片 +{shards}")
+                news.append(f"个人贡献 · 培养券 +{shards}")
             total += damage
             if reward:
                 self.economy.change(gid, uid, reward, "世界首领个人贡献")
@@ -126,7 +183,7 @@ class WorldBoss:
               f"弱点 · {weak}    参与 {len(members)} 人    距刷新 {remain}"]),
             ("我的战绩", [f"累计伤害 {total:,}    今日剩余 {max(0, limit-used)}/{limit} 次"]),
             ("伤害排行 · 前五名", ranking or ["暂无战绩，第一击交给你了。"]),
-            ("本周奖励", ["首击、个人累计 1000 伤害各获 1 万能星辉碎片。", "每 1,000 伤害 +3 结晶，最多 9 个。通关时参战者另得 10 结晶，全群玩家额外冒险 +1。"]),
+            ("本周奖励", ["首击、个人累计 1000 伤害各获 1 培养券。", "每 1,000 伤害 +3 结晶，最多 9 个。通关时参战者另得 10 结晶，全群玩家额外冒险 +1。"]),
         ]
         return {
             "kicker": f"世界 BOSS · {week}", "name": title, "top": "SSR", "news": news,

@@ -51,7 +51,9 @@ class BossTest(unittest.TestCase):
         row = self.db.get_megumi("g", self.i)
         before = power(row, weak)
         row["result"].stats[weak] += 1
-        self.assertGreater(power(row, weak) - before, 1)
+        delta = power(row, weak) - before
+        self.assertGreater(delta, 0)
+        self.assertAlmostEqual(delta, 3 / 9)
         hit = self.play([])
         self.assertEqual(len(hit.data["team"]), 3)
         self.assertEqual(hit.data["remaining"], 2)

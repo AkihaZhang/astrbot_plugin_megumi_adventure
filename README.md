@@ -19,32 +19,43 @@
 
 | 抽到伙伴 | 挑选队员 | 查看档案 |
 | :---: | :---: | :---: |
-| [![十连结果](docs/images/multi.jpg)](docs/images/multi.jpg) | [![按智力排列的五维列表](docs/images/list.jpg)](docs/images/list.jpg) | [![魔女惠惠详情](docs/images/detail.jpg)](docs/images/detail.jpg) |
+| [![十连结果](docs/images/multi.jpg)](docs/images/multi.jpg) | [![按智力排列的五维列表](docs/images/list.jpg)](docs/images/list.jpg) | [![星海魔导惠惠详情](docs/images/detail.jpg)](docs/images/detail.jpg) |
 | `惠惠十连` | `我的惠惠 智力` | `惠惠详情 #1` |
 
-重复相遇默认会点亮星迹，从 A 逐步成长到 SSS。喜欢某张立绘，可以发 `惠惠立绘 #1` 单独保存。把示例里的 `#1` 换成你在列表里看到的编号。
+在 `我的惠惠` 里找编号，下面以 `#1` 为例。列表直接显示力量、智力、体力、速度、魅力五项天赋。`惠惠详情 #1` 会把天赋、种族值和战斗能力摆在一起，方便挑选队员。
 
-[查看每种伙伴的稀有度与属性倾向 →](docs/guide.md#变体稀有度与属性倾向)
+## 从观测员到领航员
+
+星海魔导出发时带着一颗小行星。到了 **Lv.20**，她会展开星图，带队时帮第二位队员标记首领弱点。到了 **Lv.50**，第三位也可以获得加成。比如本周首领怕力量，把专长是力量的龙女排在她身后，就能多打 10% 伤害。
+
+[![星海魔导、龙女、极光女神、魔女和四位伙伴的三个阶段](docs/images/evolution-1.jpg)](docs/images/evolution-1.jpg)
 
 <details>
-<summary><b>展开看全部 40 种惠惠</b>　含节日限定与隐藏款</summary>
+<summary><b>展开看另外 32 种伙伴的三阶段立绘</b>　含节日限定和酒馆伙伴</summary>
 
-![惠惠大陆伙伴图鉴](docs/images/gallery.jpg)
+![雪女、偶像、魔王、皇后、侠女、剑士、精灵、仙子](docs/images/evolution-2.jpg)
+![护士、医生、jk、修女、泳装、荷官、行商、教师](docs/images/evolution-3.jpg)
+![仿生、女警、牧场、女妖、空姐、律师、健身教练、老板娘](docs/images/evolution-4.jpg)
+![没落贵族大小姐、圣诞树、圣诞、情人、万圣节、酒鬼、调酒师、酒馆老板娘](docs/images/evolution-5.jpg)
 
 </details>
 
+40 种伙伴都能靠派遣、讨伐、建造和研发升到 100 级。喜欢原来的造型就发 `惠惠换装 #1 初始`，能力照常成长。用 `惠惠立绘 #1` 可以单独保存图片。
+
+[种族值与学院专长 →](docs/guide.md#变体稀有度与属性倾向)　·　[等级与进化 →](docs/guide.md#等级与进化)
+
 ## 再次遇见她，怎么选？
 
-星海魔导已经在队里了。这次遇见的她，智力和速度都到 10，力量却少了 1 点。你可以把她留在原位，等研究院需要人手时再决定。
+**同款给邀请函，原伙伴保留。** 发 `惠惠邀请 星海魔导` 才会生成新编号、性格和天赋。只想养原来的那只，可以发 `惠惠转化 星海魔导 1`，换 50 个结晶。
 
-| 对照同星级五维 | 重铸后挑选 | 攒碎片升星 |
+| 查成长路线 | 比较洗练结果 | 查邀请函和道具 |
 | :---: | :---: | :---: |
-| [![星海魔导资质对比](docs/images/stars.jpg)](docs/images/stars.jpg) | [![星海魔导重铸预览](docs/images/reroll.jpg)](docs/images/reroll.jpg) | [![每周星辉来源](docs/images/shards.jpg)](docs/images/shards.jpg) |
-| `惠惠资质 #2` | `惠惠重铸 #2` | `惠惠星辉` |
+| [![星海魔导养成](docs/images/growth.jpg)](docs/images/growth.jpg) | [![洗练后逐项比较](docs/images/reroll.jpg)](docs/images/reroll.jpg) | [![邀请函和道具](docs/images/letters.jpg)](docs/images/letters.jpg) |
+| `惠惠养成 #1` | `惠惠洗练 #1` | `惠惠邀请函` |
 
-五维只升不降时自动继承，有升有降就保存候选。满星仍可比较，重铸生成候选时才收费。发 `惠惠资质列表` 查看待选伙伴。
+如果她的智力已经是 10，只差两点速度，发两次 `惠惠特训 #1 速度`，每次消耗 1 本研习笔记。其他四项保持原值。想换性格，发 `惠惠性格 #1 高冷` 先看变化，满意再加「确认」。
 
-[查看星迹成长、候选操作和每周碎片来源 →](docs/guide.md#星迹与资质)
+[查看邀请函、道具和旧候选的用法 →](docs/guide.md#邀请函与培养道具)
 
 ## 先去哪里冒险？
 
@@ -92,6 +103,8 @@
 3. 由群主或管理员在目标群发送 `惠惠管理 开启`。也可以在插件配置中填写群号白名单。
 4. 在群里发送 `惠惠帮助`，查看玩法目录。
 
-升级前可由 AstrBot 管理员发送 `惠惠管理 备份`。更新时保留原数据目录，已启用群会按现有配置收到版本公告。
+**从 2.x 升级** 请保留原数据目录。首次迁移会先校验数据库快照。旧伙伴按原 0～3 星分别从 Lv.2、4、6、8 起步，保留原五维和已解锁内容。每位老玩家在原群各得一次礼包，含 20 个结晶、2 个天赋果、1 本性格手册和 2 本研习笔记。已启用群按原有设置接收公告。
+
+[旧存档迁移与回退 →](docs/guide.md#从旧版升级)
 
 [自定义立绘](docs/guide.md#立绘和五维) · [管理员工具与备份](docs/guide.md#运维) · [开发与测试](docs/guide.md#开发与验证) · [反馈问题](https://github.com/AkihaZhang/astrbot_plugin_megumi_adventure/issues)

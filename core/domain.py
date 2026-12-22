@@ -24,15 +24,30 @@ EFFECT_TEXT = {
 EFFECT_CFG = {"tavern_slots": "slots", "tavern_free": "free"}
 
 
-def work_periods(start: int, end: datetime) -> Iterator[tuple[str, int]]:
+def work_periods(start: int, end: datetime, duration: float) -> Iterator[tuple[str, float]]:
     """按插件时区的午夜切分区间，以实际经过的秒数计算贡献。"""
-    stop = int(end.timestamp())
+    stop = min(int(end.timestamp()), start + duration)
     while start < stop:
         day = datetime.fromtimestamp(start, end.tzinfo).date()
         tomorrow = datetime.combine(day + timedelta(days=1), time.min, end.tzinfo)
         boundary = min(stop, int(tomorrow.timestamp()))
         yield day.isoformat(), boundary - start
         start = boundary
+
+
+def staffed_seconds(periods, manual_rate, remaining):
+    """按阶段计算工地真正有任务的秒数。自动建造提速和最后一项完工都可能在离线期间。"""
+    elapsed = 0
+    for duration, bonus in periods:
+        rate = (manual_rate + bonus) / 3600
+        if remaining <= 0:
+            break
+        if rate > 0 and remaining <= rate * duration:
+            elapsed += remaining / rate
+            break
+        elapsed += duration
+        remaining -= duration * rate
+    return elapsed
 
 
 def bonuses(builds: list[Build], done: dict) -> dict[str, float]:

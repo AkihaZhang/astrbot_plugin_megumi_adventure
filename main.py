@@ -235,7 +235,7 @@ class MegumiAdventure(Star):
         reply = await self._action(event, self.svc.draw, gid, uid, name)
         if reply.kind == "draw":
             r = reply.data["result"]
-            logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.tier} {r.variant}（{reply.data['outcome']} → {r.level}）")
+            logger.info(f"[惠惠] 群 {gid} 用户 {uid} 抽到 {r.tier} {r.variant}（{reply.data['outcome']} → {r.label}）")
         yield await self._reply(event, reply)
 
     @filter.regex(r"^(惠惠十连|惠惠大陆大冒险\s*十连)$")
@@ -334,7 +334,7 @@ class MegumiAdventure(Star):
             yield event.plain_result(f"本群没有编号 #{ident} 的惠惠。")
             return
         try:
-            png = await asyncio.to_thread(portraits.standalone, row["result"].variant, self.data_dir / "portraits")
+            png = await asyncio.to_thread(portraits.standalone, row["result"].portrait, self.data_dir / "portraits")
         except (ImportError, OSError) as exc:
             logger.warning(f"[惠惠] 读取立绘失败：{exc}")
             png = None
@@ -345,7 +345,7 @@ class MegumiAdventure(Star):
 
     @filter.regex(r"^惠惠档案")
     async def megumi_archive(self, event: AstrMessageEvent):
-        """惠惠档案 变体名：按强化到过的最高等级解锁设定"""
+        """惠惠档案 变体名：按历史成长进度解锁设定"""
         if not (gid := self._gid(event)):
             return
         name = self._text(event)[4:].strip()
@@ -399,14 +399,26 @@ class MegumiAdventure(Star):
         uid, _ = self._who(event)
         yield await self._reply(event, await self._action(event, self.svc.wish, gid, uid, name))
 
+    @filter.regex(commands.PARTNER_PATTERN)
+    async def megumi_partner(self, event: AstrMessageEvent):
+        """伙伴养成、喂养、特训、换装、性格、邀请函与道具。"""
+        if not (gid := self._gid(event)):
+            return
+        parsed = commands.partner(self._text(event))
+        if not parsed:
+            yield self._usage(event, "用法：惠惠养成 #编号、惠惠邀请函。详见「惠惠帮助 养成」。")
+            return
+        uid, _ = self._who(event)
+        yield await self._reply(event, await self._action(event, self.svc.partner, gid, uid, *parsed))
+
     @filter.regex(commands.STAR_PATTERN)
     async def megumi_stars(self, event: AstrMessageEvent):
-        """查看星迹、升星、比较候选资质和调整特质"""
+        """比较候选资质、调整特质和兼容旧版指令"""
         if not (gid := self._gid(event)):
             return
         parsed = commands.star(self._text(event))
         if not parsed:
-            yield self._usage(event, "用法：惠惠星辉、惠惠资质 #编号、惠惠升星 #编号 [万能]。详见「惠惠帮助 星迹」。")
+            yield self._usage(event, "用法：惠惠邀请函、惠惠资质 #编号。详见「惠惠帮助 养成」。")
             return
         uid, _ = self._who(event)
         action, i, option = parsed
@@ -416,14 +428,14 @@ class MegumiAdventure(Star):
             reply = await self._action(event, self.svc.star_action, gid, uid, action, i, option)
         yield await self._reply(event, reply)
 
-    @filter.regex(r"^惠惠重铸")
+    @filter.regex(r"^惠惠(?:重铸|洗练|洗炼)")
     async def megumi_reroll(self, event: AstrMessageEvent):
         """生成候选五维，确认继承后才替换"""
         if not (gid := self._gid(event)):
             return
         draw_id = commands.card_id(self._text(event)[4:])
         if draw_id is None:
-            yield self._usage(event, "用法：惠惠重铸 #编号（编号在「我的惠惠」里看）")
+            yield self._usage(event, "用法：惠惠洗练 #编号（编号在「我的惠惠」里看）")
             return
         uid, _ = self._who(event)
         yield await self._reply(event, await self._action(event, self.svc.reroll, gid, uid, draw_id))
@@ -435,7 +447,7 @@ class MegumiAdventure(Star):
             return
         draw_id, confirmed = commands.decompose(self._text(event)[4:])
         if draw_id is None:
-            yield self._usage(event, "用法：惠惠分解 #编号（SSR 及以上或强化到 SS 及以上，末尾加「确认」）")
+            yield self._usage(event, "用法：惠惠分解 #编号（珍稀或培养过的伙伴按提示加「确认」）")
             return
         uid, _ = self._who(event)
         yield await self._reply(event, await self._action(event, self.svc.decompose, gid, uid, draw_id, confirmed))

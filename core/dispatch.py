@@ -9,7 +9,7 @@ DISPATCH_BONUS = {"R": 0, "SR": 2, "SSR": 5, "UR": 10}
 
 
 def reward(card: DrawResult, base: int, multiplier: float) -> int:
-    return round((base + DISPATCH_BONUS.get(card.tier, 0) + card.rank) * multiplier)
+    return round((base + DISPATCH_BONUS.get(card.tier, 0) + sum(card.lv >= n for n in (10, 20, 50))) * multiplier)
 
 
 @dataclass(frozen=True)

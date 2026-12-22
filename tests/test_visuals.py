@@ -1,4 +1,5 @@
 """用实际立绘、地图和临时存档验证两套出图引擎。"""
+import hashlib
 import io
 import json
 import random
@@ -53,6 +54,44 @@ class ArtTest(unittest.TestCase):
         with Image.open(ROOT / "logo.png") as logo:
             self.assertEqual(logo.width, logo.height)
 
+    def test_every_evolved_sprite_is_complete_and_selectable(self):
+        seen = set()
+        for v in T.all_variants():
+            for suffix in ("", "-1", "-2"):
+                with self.subTest(variant=v.name, suffix=suffix):
+                    name = v.name + suffix
+                    art = portraits.load(name)
+                    self.assertIsNotNone(art)
+                    self.assertLess(abs(art.width - art.height), 12)
+                    self.assertGreaterEqual(art.width, 330)
+                    raw = portraits.bundled_uri(name)
+                    self.assertTrue(raw.startswith("data:image/jpeg;base64,"))
+                    code = hashlib.sha256(raw.encode()).digest()
+                    self.assertNotIn(code, seen)
+                    seen.add(code)
+                    gray = art.convert("L")
+                    for edge in ((0, 0, art.width, 1), (0, 0, 1, art.height),
+                                 (art.width-1, 0, art.width, art.height), (0, art.height-1, art.width, art.height)):
+                        self.assertGreater(gray.crop(edge).getextrema()[0], 160)
+        self.assertEqual(len(seen), 120)
+
+    def test_evolved_detail_pil_web_text_and_custom_switch(self):
+        self.db.update_megumi(self.ident, partner_xp=4000)
+        reply = self.svc.detail("g", self.ident)
+        template, data = cards.build(reply)
+        self.assertEqual(data["portrait_name"], self.name + "-2")
+        self.assertEqual(data["portrait"], portraits.bundled_uri(self.name + "-2"))
+        self.assertTrue(pilcards.render(reply))
+        self.assertIn("种族值", template)
+        self.assertIn("战斗值", template)
+        self.assertIn("种族值", render.to_text(reply))
+        self.assertIn("战斗值", render.to_text(reply))
+        self.assertNotIn("SSS", render.to_text(reply))
+        self.svc.partner("g", "u", "换装", self.ident, "初始")
+        _, changed = cards.build(self.svc.detail("g", self.ident))
+        self.assertEqual(changed["portrait_name"], self.name)
+        self.assertEqual(changed["abilities"], data["abilities"])
+
     def test_override_is_local_only_and_bad_files_fall_back(self):
         path = self.folder / (self.name + ".png")
         reply = self.svc.detail("g", self.ident)
@@ -83,7 +122,7 @@ class ArtTest(unittest.TestCase):
         stars = {name: 10 for name in STAT_NAMES}
         self.assertEqual(radar.geometry(stars)["vertices"], radar.geometry(stars)["rings"][-1])
         self.assertEqual(radar.geometry({})["vertices"], [[0, 0]] * 5)
-        self.db.update_megumi(self.ident, bond=100)
+        self.db.update_megumi(self.ident, bond=100, partner_xp=11880, outfit=0)
         reply = self.svc.detail("g", self.ident)
         template, data = cards.build(reply)
         self.assertTrue(data["maxed"] and data["bonded"])

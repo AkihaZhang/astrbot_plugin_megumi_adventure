@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .gacha import Templates
+from .partners import MAX_XP
 from .service import MegumiService
 from .storage import Storage
 
@@ -26,12 +27,18 @@ def _sample_replies(svc: MegumiService, db: Storage, cfg: dict) -> dict:
     for _ in range(8):
         svc.draw("g", "u2", "群友B")
     db.add_crystals("g", "u1", 1000)
-    for _ in range(4):  # 许愿同一只 SSR 四次：新抽到 → 强化到 SSS，卡片上所有内容都会出现
-        svc.wish("g", "u1", "魔女")
-        sss = svc.draw("g", "u1", "群友A")
+    svc.wish("g", "u1", "魔女")
+    draw = svc.draw("g", "u1", "群友A")
+    i = draw.data["id"]
+    card = db.get_megumi("g", i)["result"]
+    card.xp = MAX_XP
+    svc.engine().unlock_traits(card)
+    db.update_megumi(i, result=card, partner_xp=card.xp)
+    db.add_dex("g", "u1", card.variant, card.archive_rank)
     return {
-        "抽卡": sss,
-        "详情": svc.detail("g", sss.data["id"]),
+        "抽卡": draw,
+        "详情": svc.detail("g", i),
+        "养成": svc.partner("g", "u1", "养成", i),
         "十连": multi,
         "我的惠惠": svc.collection("g", "u1", "群友A"),
         "图鉴": svc.dex("g", "u1", "群友A"),

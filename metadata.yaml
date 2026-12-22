@@ -1,8 +1,8 @@
 name: astrbot_plugin_megumi_adventure
 display_name: 惠惠大陆大冒险
-short_desc: 40 种伙伴、资质继承、星迹养成、14 区派遣、群友共建和每周首领
-desc: 发送「惠惠大陆大冒险」抓一只惠惠。R/SR/SSR/UR 稀有度，重复相遇可继承更优资质，用专属星辉或万能碎片从 A 升到 SSS，重铸可预览后选择，可兑换、许愿、重铸；支持派遣冒险、群友对决、赠送、伙伴互动、台词册、每周世界首领、变体技能、冒险者主页、领域共建、农场、学院、神秘商店、全群远征、纪念馆、研究投票、酒馆招募、成就称号、独立立绘、五维雷达图、实时派遣地图、每日日报与群白名单。
-version: 2.9.0
+short_desc: 40 种伙伴、三阶段进化、同款邀请函、14 区派遣和每周首领
+desc: 在群里发送「惠惠大陆大冒险」遇见伙伴。每只惠惠都有独立等级、性格和五项天赋，达到 20 级、50 级时解锁新形态、立绘和讨伐技能。再次遇见同款可自由招募或换取培养道具。支持编队讨伐、派遣探险、对决、赠送、互动、图鉴、群友共建、研究科技、农场、学院、酒馆招募和全群远征。
+version: 3.0.0
 author: AkihaZhang
 repo: https://github.com/AkihaZhang/astrbot_plugin_megumi_adventure
 category: entertainment

@@ -5,6 +5,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from .legacy import GODDESS, OLD_GODDESS, OLD_TITLES
+from .partners import MAX_XP, threshold
 
 
 def _rename_legacy_content(conn):
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS megumi (
 );
 CREATE INDEX IF NOT EXISTS idx_megumi_owner ON megumi (group_id, user_id);
 
--- 星辉跟随玩家。候选跟随卡号，删除卡片时一并清理；赠送不会复制资源。
+-- 原专属星辉按原数量沿用为同款邀请函，跟随玩家。候选跟随卡号，删除卡片时一并清理。
 CREATE TABLE IF NOT EXISTS starlight (
     group_id TEXT NOT NULL, user_id TEXT NOT NULL, variant TEXT NOT NULL,
     amount INTEGER NOT NULL CHECK(amount >= 0),
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS draw_log (
     variant    TEXT NOT NULL,
     tier       TEXT NOT NULL,
     outcome    TEXT NOT NULL,  -- new / enhance / star / max
-    level      TEXT NOT NULL DEFAULT 'A'  -- 这一抽之后她的强化等级
+    level      TEXT NOT NULL DEFAULT 'A'  -- 这一抽记录的伙伴等级，兼容旧版强化标签
 );
 CREATE INDEX IF NOT EXISTS idx_draw_log_day ON draw_log (group_id, day);
 
@@ -205,6 +206,14 @@ CREATE TABLE IF NOT EXISTS domain_log (
 
 # 旧存档需要追加的字段：(表, 列, 定义)
 NEW_COLUMNS = [
+    ("megumi", "partner_xp", f"INTEGER NOT NULL DEFAULT 0 CHECK(partner_xp BETWEEN 0 AND {MAX_XP})"),
+    ("megumi", "outfit", "INTEGER NOT NULL DEFAULT -1 CHECK(outfit BETWEEN -1 AND 2)"),
+    ("megumi", "nature_free", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "work_seconds", "INTEGER NOT NULL DEFAULT 0"),
+    ("megumi", "work_since", "INTEGER NOT NULL DEFAULT 0"),
+    ("player", "fruit", "INTEGER NOT NULL DEFAULT 0 CHECK(fruit >= 0)"),
+    ("player", "talent_fruit", "INTEGER NOT NULL DEFAULT 0 CHECK(talent_fruit >= 0)"),
+    ("player", "manuals", "INTEGER NOT NULL DEFAULT 0 CHECK(manuals >= 0)"),
     ("player", "auto_star", "INTEGER NOT NULL DEFAULT 1"),
     ("player", "free_reroll", "INTEGER NOT NULL DEFAULT 0"),
     ("player", "shards", "INTEGER NOT NULL DEFAULT 0 CHECK(shards >= 0)"),
@@ -278,6 +287,28 @@ NEW_COLUMNS = [
 ]
 
 
+def _migrate_partners(conn, tz):
+    """和 partner_xp 列同一事务。留存原卡 JSON、星级和所有旧候选，不按星级倒推天赋。"""
+    now = datetime.now(tz or timezone(timedelta(hours=8)))
+    conn.execute("INSERT OR IGNORE INTO player(group_id,user_id) SELECT group_id,user_id FROM megumi")
+    # 等级补偿不超过 Lv.8。旧在岗工时照旧产出，伙伴经验只从本次升级开始算。
+    conn.execute(
+        "UPDATE megumi SET partner_xp=CASE rarity_rank WHEN 1 THEN ? WHEN 2 THEN ? WHEN 3 THEN ? ELSE ? END,"
+        " work_since=CASE WHEN status IN ('research','build') THEN ? ELSE 0 END",
+        (threshold(4), threshold(6), threshold(8), threshold(2), int(now.timestamp())),
+    )
+    missing = [(i,) for i, raw in conn.execute("SELECT id,data_json FROM megumi")
+               if not json.loads(raw).get("personality")]
+    conn.executemany("UPDATE megumi SET nature_free=1 WHERE id=?", missing)
+    conn.execute(
+        "INSERT INTO crystal_ledger(group_id,user_id,created_at,day,delta,before_balance,after_balance,reason,operation_id)"
+        " SELECT group_id,user_id,?,?,20,crystals,crystals+20,'v3.0 旧玩家礼包','growth-v300' FROM player",
+        (now.isoformat(timespec="seconds"), now.date().isoformat()),
+    )
+    conn.execute("UPDATE player SET crystals=crystals+20, talent_fruit=talent_fruit+2,"
+                 " manuals=manuals+1, notes=notes+2")
+
+
 def initialize_schema(conn: sqlite3.Connection, tz=None) -> None:
     """仅在旧库增加列时推算历史记录，正常重启不能用现有持有情况改写历史。"""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -323,4 +354,6 @@ def initialize_schema(conn: sqlite3.Connection, tz=None) -> None:
         if "experience" not in existing["player"]:
             conn.execute("UPDATE player SET experience=total_draws+3*dispatch_done")
         _rename_legacy_content(conn)
+        if "partner_xp" not in existing["megumi"]:
+            _migrate_partners(conn, tz)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_megumi_day ON megumi (group_id, draw_date)")
